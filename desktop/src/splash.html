@@ -1,0 +1,184 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'"
+    />
+    <title>USB 手机监控台 · 启动中</title>
+    <style>
+      :root {
+        color-scheme: dark;
+      }
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        min-height: 100vh;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        background: radial-gradient(circle at top, #0f1c32 0%, #070b12 65%);
+        color: #e2e8f0;
+        font-family: 'Segoe UI', 'Microsoft YaHei UI', sans-serif;
+      }
+      .card {
+        width: min(520px, 90vw);
+        border: 1px solid rgba(56, 189, 248, 0.18);
+        border-radius: 16px;
+        background: rgba(11, 18, 32, 0.92);
+        padding: 28px;
+        box-shadow: 0 24px 60px rgba(0, 0, 0, 0.55);
+      }
+      .head {
+        display: flex;
+        align-items: center;
+        gap: 14px;
+      }
+      .logo {
+        width: 44px;
+        height: 44px;
+        border-radius: 12px;
+        background: rgba(34, 211, 238, 0.12);
+        border: 1px solid rgba(34, 211, 238, 0.35);
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        color: #67e8f9;
+        flex-shrink: 0;
+      }
+      h1 {
+        margin: 0;
+        font-size: 16px;
+        font-weight: 600;
+      }
+      .sub {
+        margin: 4px 0 0;
+        font-size: 12px;
+        color: #94a3b8;
+      }
+      .status-row {
+        margin-top: 22px;
+        display: flex;
+        align-items: center;
+        gap: 12px;
+        font-size: 13px;
+        color: #cbd5e1;
+      }
+      .spinner {
+        width: 18px;
+        height: 18px;
+        border-radius: 999px;
+        border: 2px solid rgba(34, 211, 238, 0.2);
+        border-top-color: #22d3ee;
+        animation: spin 0.8s linear infinite;
+        flex-shrink: 0;
+      }
+      .spinner.error {
+        border-color: rgba(244, 63, 94, 0.35);
+        border-top-color: #fb7185;
+        animation: none;
+      }
+      @keyframes spin {
+        to {
+          transform: rotate(360deg);
+        }
+      }
+      pre {
+        display: none;
+        margin: 14px 0 0;
+        padding: 12px;
+        border-radius: 8px;
+        background: rgba(2, 6, 12, 0.9);
+        border: 1px solid rgba(255, 255, 255, 0.08);
+        color: #fda4af;
+        font-size: 11px;
+        max-height: 180px;
+        overflow: auto;
+        white-space: pre-wrap;
+        word-break: break-word;
+      }
+      .actions {
+        display: none;
+        margin-top: 16px;
+        gap: 10px;
+      }
+      button {
+        border: 1px solid rgba(255, 255, 255, 0.14);
+        background: rgba(255, 255, 255, 0.05);
+        color: #e2e8f0;
+        border-radius: 8px;
+        padding: 8px 14px;
+        font-size: 12px;
+        cursor: pointer;
+      }
+      button.primary {
+        border-color: rgba(34, 211, 238, 0.5);
+        background: rgba(34, 211, 238, 0.18);
+        color: #cffafe;
+      }
+    </style>
+  </head>
+  <body>
+    <div class="card">
+      <div class="head">
+        <div class="logo">
+          <svg viewBox="0 0 24 24" width="22" height="22" fill="none">
+            <rect x="6" y="2.5" width="12" height="19" rx="2.5" stroke="currentColor" stroke-width="1.7" />
+            <path d="M10.5 5.5h3" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" />
+            <circle cx="12" cy="18.2" r="1" fill="currentColor" />
+          </svg>
+        </div>
+        <div>
+          <h1>USB 手机监控台</h1>
+          <p class="sub">USB Phone Monitor Desktop</p>
+        </div>
+      </div>
+
+      <div class="status-row">
+        <div id="spinner" class="spinner"></div>
+        <span id="statusText">正在启动本地设备引擎与 ADB 监控服务…</span>
+      </div>
+
+      <pre id="detail"></pre>
+      <div id="actions" class="actions">
+        <button id="retryBtn" class="primary" type="button">重试启动</button>
+        <button id="logsBtn" type="button">打开日志目录</button>
+      </div>
+    </div>
+
+    <script>
+      const spinner = document.getElementById('spinner')
+      const statusText = document.getElementById('statusText')
+      const detail = document.getElementById('detail')
+      const actions = document.getElementById('actions')
+      const retryBtn = document.getElementById('retryBtn')
+      const logsBtn = document.getElementById('logsBtn')
+
+      function render(state) {
+        if (!state) return
+        statusText.textContent = state.message || '正在初始化…'
+        if (state.error) {
+          spinner.classList.add('error')
+          detail.style.display = 'block'
+          detail.textContent = state.error
+          actions.style.display = 'flex'
+        } else {
+          spinner.classList.remove('error')
+          detail.style.display = 'none'
+          detail.textContent = ''
+          actions.style.display = 'none'
+        }
+      }
+
+      if (window.desktopSplash) {
+        window.desktopSplash.getState().then(render)
+        window.desktopSplash.onStatus(render)
+        retryBtn.addEventListener('click', () => window.desktopSplash.retry())
+        logsBtn.addEventListener('click', () => window.desktopSplash.openLogs())
+      }
+    </script>
+  </body>
+</html>

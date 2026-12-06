@@ -1,0 +1,43 @@
+====================================================================
+  USB 手机监控台 · 有线扩展副屏（USB Phone Monitor v1.2.0）
+====================================================================
+
+一、核心功能
+1. 手机监控与反控：USB 连接多台 Android 设备，低延迟 H.264 投屏、
+   键鼠操控、截屏预览与保存、远程密码/图案解锁。
+2. 144Hz USB 有线扩展副屏（PC -> Android 平板）：
+   - 纯 USB 有线（adb reverse 隧道）直连，不依赖 Wi-Fi；
+   - 支持 DXGI ddagrab GPU 零拷贝直通 NVENC 硬件编码（极低 CPU 占用）；
+   - 自动安装并拉起内置原生沉浸全屏客户端（com.uphone.display v1.2.0），
+     无地址栏、自动横屏防息屏，并按电脑目标帧率自动切换平板 60/90/120/144Hz；
+   - 支持平板单指点击/拖拽、长按右键、双指滚轮反控电脑。
+
+二、目录内容说明（便携版）
+- USB Phone Monitor.exe            桌面主程序（双击直接运行，免安装）
+- scripts\install_virtual_display.bat  一键安装/重载开源虚拟显示器驱动（含 144Hz 配置）
+- scripts\toggle_virtual_display.bat   虚拟扩展屏一键开关（不用副屏时快速切回单屏）
+- docs\vdd_settings.tb710fu.xml    16:10 虚拟显示器 120Hz/144Hz 分辨率配置模板
+- android\uphone-display-client-v1.2.0.apk  平板原生全屏端独立备份安装包（程序会自动安装，通常无需手动装）
+
+三、快速上手（有线扩展副屏）
+1. 环境准备（首次使用）：
+   - 电脑端需安装 FFmpeg（支持 WinGet 安装 Gyan.FFmpeg，程序会自动识别）；
+   - 如需真正的“独立扩展副屏”（而不只是镜像主屏），先安装开源虚拟显示驱动：
+     winget install --id VirtualDrivers.Virtual-Display-Driver -e
+     再双击 scripts\install_virtual_display.bat 写入 16:10 高刷配置并启用扩展屏；
+     （如换到其他显卡电脑，请先编辑 docs\vdd_settings.tb710fu.xml 中的 <friendlyname>）
+   - 在 Windows「设置 -> 系统 -> 显示 -> 高级显示器」中选中虚拟显示器，
+     将刷新率设为 120Hz 或 144Hz。
+2. 连接平板并启动：
+   - 用 USB 数据线连接 Android 平板并开启「USB 调试」且点击信任授权；
+   - 双击 USB Phone Monitor.exe，切到顶部「有线副屏」标签页；
+   - 左侧选中「虚拟显示器」，右侧选好平板、帧率（最高 144 FPS）、原画与码率（推荐 20~40 Mbps）；
+   - 点击「启动有线副屏」，程序会自动建立 USB 隧道并在平板拉起原生全屏画面。
+3. 退出与收屏：
+   - 平板端连续按两次返回键退出全屏端；
+   - 拔掉平板后，双击 scripts\toggle_virtual_display.bat 选择「2」（或按 Win+P 选仅电脑屏幕）即可收回扩展屏。
+
+四、常见问题
+- 若提示“Windows 拒绝抓屏访问”：请确保电脑处于已解锁的桌面状态（不要在锁屏/UAC 界面启动）。
+- 若 144 FPS 下文字略糊：将视频码率调至 30 Mbps 或 40 Mbps 即可。
+- 程序日志位于：%APPDATA%\USB Phone Monitor\logs\desktop.log（已启用 2 MB 自动轮转）。

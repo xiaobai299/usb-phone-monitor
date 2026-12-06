@@ -1,0 +1,20 @@
+/// <reference types="vite/client" />
+
+export interface DesktopSaveResult {
+  saved: boolean
+  canceled?: boolean
+  path?: string
+}
+
+export interface DesktopAppBridge {
+  isDesktop: boolean
+  savePng?: (defaultName: string, bytes: Uint8Array) => Promise<DesktopSaveResult>
+  copyPng?: (bytes: Uint8Array) => Promise<{ copied: boolean }>
+  restartBackend?: () => Promise<{ restarting: boolean }>
+}
+
+declare global {
+  interface Window {
+    desktopApp?: DesktopAppBridge
+  }
+}

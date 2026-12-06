@@ -1,0 +1,67 @@
+<?xml version='1.0' encoding='utf-8'?>
+<vdd_settings>
+    <monitors>
+        <count>1</count>
+    </monitors>
+    <gpu>
+        <friendlyname>NVIDIA GeForce RTX 5070 Laptop GPU</friendlyname>
+    </gpu>
+    <global>
+        <g_refresh_rate>60</g_refresh_rate>
+        <g_refresh_rate>90</g_refresh_rate>
+        <g_refresh_rate>120</g_refresh_rate>
+        <g_refresh_rate>144</g_refresh_rate>
+    </global>
+    <resolutions>
+        <!-- 极限高刷：与笔记本主屏 2560x1600 一致，适配联想平板 144Hz 模式 -->
+        <resolution>
+            <width>2560</width>
+            <height>1600</height>
+            <refresh_rate>144</refresh_rate>
+        </resolution>
+        <!-- 推荐：与笔记本主屏 2560x1600 完全一致，跨屏拖窗口文字大小无跳变 -->
+        <resolution>
+            <width>2560</width>
+            <height>1600</height>
+            <refresh_rate>120</refresh_rate>
+        </resolution>
+        <!-- 原生 3.2K 144Hz / 120Hz：与联想平板 TB710FU (3200x2000) 点对点 1:1 匹配 -->
+        <resolution>
+            <width>3200</width>
+            <height>2000</height>
+            <refresh_rate>144</refresh_rate>
+        </resolution>
+        <resolution>
+            <width>3200</width>
+            <height>2000</height>
+            <refresh_rate>120</refresh_rate>
+        </resolution>
+        <!-- 省电办公 16:10 档位 -->
+        <resolution>
+            <width>1920</width>
+            <height>1200</height>
+            <refresh_rate>60</refresh_rate>
+        </resolution>
+        <!-- 常规兼容兜底 -->
+        <resolution>
+            <width>1920</width>
+            <height>1080</height>
+            <refresh_rate>60</refresh_rate>
+        </resolution>
+        <resolution>
+            <width>2560</width>
+            <height>1440</height>
+            <refresh_rate>60</refresh_rate>
+        </resolution>
+    </resolutions>
+    <options>
+        <CustomEdid>false</CustomEdid>
+        <PreventSpoof>false</PreventSpoof>
+        <EdidCeaOverride>false</EdidCeaOverride>
+        <HardwareCursor>true</HardwareCursor>
+        <SDR10bit>false</SDR10bit>
+        <HDRPlus>false</HDRPlus>
+        <logging>false</logging>
+        <debuglogging>false</debuglogging>
+    </options>
+</vdd_settings>

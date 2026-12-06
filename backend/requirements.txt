@@ -1,0 +1,12 @@
+# USB Phone Monitor — 后端运行依赖（Python 3.10+）
+fastapi>=0.110,<1.0
+uvicorn[standard]>=0.27,<1.0
+websockets>=11.0
+python-multipart>=0.0.9
+
+# 测试依赖（pytest -q 使用）
+pytest>=7.4
+httpx>=0.27
+
+# 可选：Mock 模式生成演示 JPEG 帧（缺失时自动降级为内置静态帧）
+Pillow>=9.0

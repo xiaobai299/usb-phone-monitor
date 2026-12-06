@@ -1,0 +1,41 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.venv/
+venv/
+
+# Node / Frontend / Electron
+node_modules/
+frontend/dist/
+desktop/release/
+desktop/resources-staged/
+desktop/dist/
+npm-debug.log*
+
+# Android 客户端编译产物与签名密钥（安装包请随 GitHub Release 分发）
+android-client/.build/
+android-client/.keystore/
+*.apk
+*.aab
+*.keystore
+*.jks
+
+# 外部二进制工具（打包时由 stage_assets.py 自动收集）
+backend/bin/*.exe
+backend/bin/*.dll
+backend/bin/scrcpy-server*
+
+# 日志、环境变量与本地缓存
+*.log
+.env
+.env.*
+!.env.example
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
