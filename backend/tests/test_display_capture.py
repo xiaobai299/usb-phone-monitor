@@ -427,6 +427,11 @@ def test_manager_mock_lifecycle_token_touch_and_stream(monkeypatch: pytest.Monke
         "_get_virtual_display_status",
         lambda monitors=None, *, mock=False: StubVirtualDisplayStatus(),
     )
+    monkeypatch.setattr(
+        display_manager,
+        "_set_virtual_display_active",
+        lambda active, *, mock=False: {"active": bool(active), "changed": False, "method": "stub"},
+    )
 
     settings = Settings(mock=True)
     mgr = ExtendDisplayManager(settings, fake_adb, injector=stub_injector)
@@ -529,6 +534,11 @@ def test_manager_real_mode_adb_reverse_and_ddagrab_fallback(monkeypatch: pytest.
         display_manager,
         "_get_virtual_display_status",
         lambda monitors=None, *, mock=False: StubVirtualDisplayStatus(),
+    )
+    monkeypatch.setattr(
+        display_manager,
+        "_set_virtual_display_active",
+        lambda active, *, mock=False: {"active": bool(active), "changed": False, "method": "stub"},
     )
 
     async def fake_probe(_path: str | None) -> list[str]:
@@ -646,6 +656,11 @@ def test_manager_open_on_tablet_real_adb_command(tmp_path: Path, monkeypatch: py
         "_get_virtual_display_status",
         lambda monitors=None, *, mock=False: StubVirtualDisplayStatus(),
     )
+    monkeypatch.setattr(
+        display_manager,
+        "_set_virtual_display_active",
+        lambda active, *, mock=False: {"active": bool(active), "changed": False, "method": "stub"},
+    )
 
     async def fake_probe(_path: str | None) -> list[str]:
         return ["libx264"]
@@ -740,5 +755,139 @@ def test_manager_open_on_tablet_real_adb_command(tmp_path: Path, monkeypatch: py
 
         await mgr.stop_session()
         assert (["reverse", "--remove", "tcp:8765"], "PAD888") in fake_adb.calls
+
+    asyncio.run(_run())
+
+
+def test_manager_auto_virtual_display_expand_collapse_and_usb_disconnect(monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.device_monitor import EventBus
+
+    primary = StubMonitor(id="display-0", index=0, device_name=r"\\.\DISPLAY1", primary=True, is_virtual=False, x=0)
+    virtual = StubMonitor(id="display-1", index=1, device_name=r"\\.\DISPLAY2", primary=False, is_virtual=True, x=2560)
+    state = {"virtual_active": False}
+    toggle_calls: list[bool] = []
+
+    class DynamicVddStatus:
+        @property
+        def has_active_virtual_monitor(self) -> bool:
+            return state["virtual_active"]
+
+        def to_api(self) -> dict[str, Any]:
+            return {
+                "adapters": ["Virtual Display Driver"],
+                "hasVirtualAdapter": True,
+                "hasActiveVirtualMonitor": state["virtual_active"],
+                "activeMonitorCount": 2 if state["virtual_active"] else 1,
+                "openSourceVddInstalled": True,
+                "recommendedAction": "ready",
+            }
+
+    def fake_enum(*, mock: bool = False) -> list[StubMonitor]:
+        del mock
+        return [primary, virtual] if state["virtual_active"] else [primary]
+
+    def fake_set_virtual(active: bool, *, mock: bool = False) -> dict[str, Any]:
+        del mock
+        toggle_calls.append(bool(active))
+        changed = state["virtual_active"] != bool(active)
+        state["virtual_active"] = bool(active)
+        return {
+            "active": state["virtual_active"],
+            "changed": changed,
+            "activeMonitorCount": 2 if state["virtual_active"] else 1,
+            "virtualMonitor": virtual.to_api() if state["virtual_active"] else None,
+            "method": "stub",
+            "message": "ok",
+        }
+
+    monkeypatch.setattr(display_manager, "_enumerate_monitors", fake_enum)
+    monkeypatch.setattr(
+        display_manager,
+        "_get_virtual_display_status",
+        lambda monitors=None, *, mock=False: DynamicVddStatus(),
+    )
+    monkeypatch.setattr(display_manager, "_set_virtual_display_active", fake_set_virtual)
+
+    async def fake_probe(_path: str | None) -> list[str]:
+        return ["libx264"]
+
+    monkeypatch.setattr(display_manager, "probe_encoders", fake_probe)
+
+    class BlockingProc:
+        def __init__(self) -> None:
+            self.returncode: int | None = None
+            self._ev = asyncio.Event()
+            self.stdout = self
+            self.stderr = self
+
+        async def read(self, _n: int = -1) -> bytes:
+            await self._ev.wait()
+            return b""
+
+        async def readline(self) -> bytes:
+            await self._ev.wait()
+            return b""
+
+        def terminate(self) -> None:
+            self.returncode = 0
+            self._ev.set()
+
+        def kill(self) -> None:
+            self.returncode = -9
+            self._ev.set()
+
+        async def wait(self) -> int:
+            return self.returncode or 0
+
+    async def fake_exec(*_cmd: str, **_kwargs: Any) -> BlockingProc:
+        return BlockingProc()
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_exec)
+
+    bus = EventBus()
+    fake_adb = FakeAdb()
+    mgr = ExtendDisplayManager(Settings(mock=False), fake_adb, injector=StubInjector(), bus=bus)
+    mgr._ffmpeg_path = "C:/fake/ffmpeg.exe"
+
+    async def _run() -> None:
+        await mgr.start()
+
+        # 1) 初始单屏，使用 auto-virtual 启动时自动展开虚拟屏
+        session = await mgr.start_session(
+            DisplaySessionConfig(monitor_id="auto-virtual", serial="TAB144", fps=144),
+            server_port=8765,
+        )
+        assert state["virtual_active"] is True
+        assert toggle_calls == [True]
+        assert session["monitor"]["id"] == "display-1"
+
+        # 2) 重启/修改参数不触发中途收起
+        await mgr.start_session(
+            DisplaySessionConfig(monitor_id="display-1", serial="TAB144", fps=120),
+            server_port=8765,
+        )
+        assert toggle_calls == [True]
+
+        # 3) 模拟拔掉平板 USB 线：自动停流并自动收起虚拟屏
+        bus.publish({"type": "device_disconnected", "serial": "TAB144"})
+        for _ in range(30):
+            if not mgr.status()["active"] and not state["virtual_active"]:
+                break
+            await asyncio.sleep(0.02)
+        assert mgr.status()["active"] is False
+        assert state["virtual_active"] is False
+        assert toggle_calls == [True, False]
+
+        # 4) 即使没在推流，手动展开后退出应用也会自动收起（防丢鼠标）
+        await mgr.set_virtual_display(True)
+        assert state["virtual_active"] is True
+        await mgr.stop()
+        assert state["virtual_active"] is False
+
+        # 5) 若用户显式关闭自动管理，退出时尊重用户状态不强行收起
+        mgr.set_auto_manage_virtual_display(False)
+        await mgr.set_virtual_display(True)
+        await mgr.stop()
+        assert state["virtual_active"] is True
 
     asyncio.run(_run())

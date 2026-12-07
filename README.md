@@ -14,7 +14,8 @@
 - **GPU 零拷贝低功耗管线**：原画分辨率下自动走 `ddagrab-gpu → h264_nvenc` 全 GPU 编码，免去显存拷回与 CPU 色彩转换；不兼容环境自动降级到 `ddagrab` → `gdigrab` → `libx264`。
 - **极简原生全屏平板端（`com.uphone.display`，~32 KB）**：纯 Android SDK 零第三方依赖编译，桌面端通过 ADB 自动安装并唤起；支持系统级 `IMMERSIVE_STICKY` 真全屏（无地址栏、挖孔铺满）、横屏常亮，并按电脑目标帧率动态切换平板硬件刷新率（60/90/120/144Hz）。
 - **精准触控反控电脑**：支持单指点击/拖拽、长按右键、双指滚轮，完美适配多屏负坐标与 Windows Per-Monitor DPI V2 缩放。
-- **独立扩展屏一键脚本**：附带 `scripts/install_virtual_display.bat` 与 `scripts/toggle_virtual_display.bat`，配合开源 [Virtual-Display-Driver](https://github.com/VirtualDrivers/Virtual-Display-Driver) 快速开启/收回 16:10 高刷虚拟副屏。
+- **按需自动展开 / 收起虚拟副屏（防丢鼠标，无 UAC 弹窗）**：通过 Windows 原生显示拓扑 API（`SetDisplayConfig`）精准只开关虚拟副屏、不误伤真实物理外接屏；平时未开应用或重启电脑后保持纯单屏，点击「启动有线副屏」时自动展开并恢复 144Hz 配置，停止推流、拔掉平板 USB 线或关闭应用时自动收起切回单屏。
+- **独立扩展屏一键脚本**：附带 `scripts/install_virtual_display.bat` 与 `scripts/toggle_virtual_display.bat`，配合开源 [Virtual-Display-Driver](https://github.com/VirtualDrivers/Virtual-Display-Driver) 快速安装与初始化 16:10 高刷虚拟副屏。
 
 ### 2. Android 手机 USB 监控与锁屏解锁
 - **毫秒级热插拔监控**：基于 `adb track-devices` 并发监控多台 Android 设备，实时展示电量、温度、亮灭屏、锁屏态、前台应用与帧率。
@@ -25,9 +26,9 @@
 
 ## 直接下载使用（Windows x64）
 
-前往本仓库的 **[Releases](../../releases)** 页面下载最新 `v1.2.0` 成品：
-- **`USB-Phone-Monitor-Setup-1.2.0.exe`**：标准 Windows 安装程序；
-- **`USB-Phone-Monitor-Portable-1.2.0-win-x64.zip`**：免安装绿色版（内含桌面端、虚拟屏一键脚本、144Hz 配置模板、独立备份 APK 与 `使用说明.txt`）；
+前往本仓库的 **[Releases](../../releases)** 页面下载最新 `v1.2.1` 成品：
+- **`USB-Phone-Monitor-Setup-1.2.1.exe`**：标准 Windows 安装程序；
+- **`USB-Phone-Monitor-Portable-1.2.1-win-x64.zip`**：免安装绿色版（内含桌面端、虚拟屏一键脚本、144Hz 配置模板、独立备份 APK 与 `使用说明.txt`）；
 - **`uphone-display-client-v1.2.0.apk`**：平板原生全屏端独立备份（桌面端已内置，首次点击「启动有线副屏」会自动推送安装）。
 
 ### 有线扩展副屏快速上手

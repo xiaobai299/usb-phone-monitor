@@ -11,6 +11,7 @@ import type {
   UnlockRequest,
   UnlockResult,
   VddConfigResult,
+  VirtualDisplayToggleResult,
 } from '../types/api'
 
 const isVitePort = typeof window !== 'undefined' && window.location.port === '5173'
@@ -143,6 +144,18 @@ export const api = {
 
   displayTouch: (enabled: boolean) =>
     request<DisplaySessionStatus>('/api/display/touch', {
+      method: 'POST',
+      body: JSON.stringify({ enabled }),
+    }),
+
+  displayVirtualToggle: (active: boolean) =>
+    request<VirtualDisplayToggleResult>('/api/display/virtual-display', {
+      method: 'POST',
+      body: JSON.stringify({ active }),
+    }),
+
+  displayAutoManage: (enabled: boolean) =>
+    request<{ autoManageVirtualDisplay: boolean }>('/api/display/auto-manage', {
       method: 'POST',
       body: JSON.stringify({ enabled }),
     }),

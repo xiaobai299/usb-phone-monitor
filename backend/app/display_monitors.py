@@ -24,10 +24,13 @@ from __future__ import annotations
 
 import ctypes
 import logging
+import subprocess
 import sys
+import time
 from dataclasses import dataclass
 from typing import Any, Final
 
+from .adb import hidden_subprocess_kwargs
 from .errors import ApiError, ErrorCode
 
 logger = logging.getLogger(__name__)
@@ -61,8 +64,27 @@ _MONITORINFOF_PRIMARY: Final = 0x00000001
 _ENUM_CURRENT_SETTINGS: Final = 0xFFFFFFFF
 _MDT_EFFECTIVE_DPI: Final = 0
 
+#: Win32 CCD (Connecting and Configuring Displays) 常量
+_QDC_ALL_PATHS: Final = 0x00000001
+_QDC_ONLY_ACTIVE_PATHS: Final = 0x00000002
+_DISPLAYCONFIG_PATH_ACTIVE: Final = 0x00000001
+_DISPLAYCONFIG_PATH_MODE_IDX_INVALID: Final = 0xFFFFFFFF
+_SDC_TOPOLOGY_EXTEND: Final = 0x00000004
+_SDC_USE_SUPPLIED_DISPLAY_CONFIG: Final = 0x00000020
+_SDC_APPLY: Final = 0x00000080
+_SDC_SAVE_TO_DATABASE: Final = 0x00000200
+_SDC_ALLOW_CHANGES: Final = 0x00000400
+_DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME: Final = 1
+_DISPLAYCONFIG_DEVICE_INFO_GET_TARGET_NAME: Final = 2
+_DISPLAYCONFIG_DEVICE_INFO_GET_ADAPTER_NAME: Final = 4
+_ERROR_SUCCESS: Final = 0
+_ERROR_INSUFFICIENT_BUFFER: Final = 122
+
 #: ``ensure_dpi_aware`` 的结果缓存，保证幂等。
 _DPI_AWARE_STATE: bool | None = None
+
+#: Mock 模式下虚拟显示器是否处于展开状态（默认 True，保持旧测试兼容）。
+_MOCK_VIRTUAL_DISPLAY_ACTIVE: bool = True
 
 
 # ---------------------------------------------------------------------------
@@ -220,6 +242,93 @@ class _DEVMODEW(ctypes.Structure):
         ("dmReserved2", ctypes.c_uint32),
         ("dmPanningWidth", ctypes.c_uint32),
         ("dmPanningHeight", ctypes.c_uint32),
+    ]
+
+
+class _LUID(ctypes.Structure):
+    _fields_ = [("LowPart", ctypes.c_uint32), ("HighPart", ctypes.c_int32)]
+
+
+class _DISPLAYCONFIG_RATIONAL(ctypes.Structure):
+    _fields_ = [("Numerator", ctypes.c_uint32), ("Denominator", ctypes.c_uint32)]
+
+
+class _DISPLAYCONFIG_PATH_SOURCE_INFO(ctypes.Structure):
+    _fields_ = [
+        ("adapterId", _LUID),
+        ("id", ctypes.c_uint32),
+        ("modeInfoIdx", ctypes.c_uint32),
+        ("statusFlags", ctypes.c_uint32),
+    ]
+
+
+class _DISPLAYCONFIG_PATH_TARGET_INFO(ctypes.Structure):
+    _fields_ = [
+        ("adapterId", _LUID),
+        ("id", ctypes.c_uint32),
+        ("modeInfoIdx", ctypes.c_uint32),
+        ("outputTechnology", ctypes.c_uint32),
+        ("rotation", ctypes.c_uint32),
+        ("scaling", ctypes.c_uint32),
+        ("refreshRate", _DISPLAYCONFIG_RATIONAL),
+        ("scanLineOrdering", ctypes.c_uint32),
+        ("targetAvailable", ctypes.c_int32),
+        ("statusFlags", ctypes.c_uint32),
+    ]
+
+
+class _DISPLAYCONFIG_PATH_INFO(ctypes.Structure):
+    _fields_ = [
+        ("sourceInfo", _DISPLAYCONFIG_PATH_SOURCE_INFO),
+        ("targetInfo", _DISPLAYCONFIG_PATH_TARGET_INFO),
+        ("flags", ctypes.c_uint32),
+    ]
+
+
+class _DISPLAYCONFIG_MODE_INFO(ctypes.Structure):
+    """``DISPLAYCONFIG_MODE_INFO``（x64 下 ``sizeof`` == 64）。"""
+
+    _fields_ = [
+        ("infoType", ctypes.c_uint32),
+        ("id", ctypes.c_uint32),
+        ("adapterId", _LUID),
+        ("payload", ctypes.c_byte * 48),
+    ]
+
+
+class _DISPLAYCONFIG_DEVICE_INFO_HEADER(ctypes.Structure):
+    _fields_ = [
+        ("type", ctypes.c_uint32),
+        ("size", ctypes.c_uint32),
+        ("adapterId", _LUID),
+        ("id", ctypes.c_uint32),
+    ]
+
+
+class _DISPLAYCONFIG_SOURCE_DEVICE_NAME(ctypes.Structure):
+    _fields_ = [
+        ("header", _DISPLAYCONFIG_DEVICE_INFO_HEADER),
+        ("viewGdiDeviceName", ctypes.c_wchar * 32),
+    ]
+
+
+class _DISPLAYCONFIG_TARGET_DEVICE_NAME(ctypes.Structure):
+    _fields_ = [
+        ("header", _DISPLAYCONFIG_DEVICE_INFO_HEADER),
+        ("flags", ctypes.c_uint32),
+        ("outputTechnology", ctypes.c_uint32),
+        ("edidManufactureId", ctypes.c_uint16),
+        ("edidProductCodeId", ctypes.c_uint16),
+        ("connectorInstance", ctypes.c_uint32),
+        ("monitorFriendlyDeviceName", ctypes.c_wchar * 64),
+        ("monitorDevicePath", ctypes.c_wchar * 128),
+    ]
+
+
+class _DISPLAYCONFIG_ADAPTER_NAME(ctypes.Structure):
+    _fields_ = [
+        ("header", _DISPLAYCONFIG_DEVICE_INFO_HEADER),
+        ("adapterDevicePath", ctypes.c_wchar * 128),
     ]
 
 
@@ -597,7 +706,7 @@ def _enumerate_monitors_win32() -> list[MonitorInfo]:
 
 
 def _mock_monitors() -> list[MonitorInfo]:
-    """``mock=True`` 时的两块模拟屏（主屏 + 虚拟扩展副屏）。"""
+    """``mock=True`` 时的模拟屏列表（随 ``_MOCK_VIRTUAL_DISPLAY_ACTIVE`` 动态展开/收起）。"""
 
     primary = MonitorInfo(
         id="display-0",
@@ -614,6 +723,8 @@ def _mock_monitors() -> list[MonitorInfo]:
         refresh_hz=120,
         scale_percent=100,
     )
+    if not _MOCK_VIRTUAL_DISPLAY_ACTIVE:
+        return [primary]
     virtual = MonitorInfo(
         id="display-1",
         index=1,
@@ -677,12 +788,13 @@ def _recommended_action(
 ) -> str:
     if has_active_virtual_monitor:
         return (
-            "已检测到虚拟显示器并已激活，可直接选择该虚拟屏（如 display-1）开始扩展副屏。"
+            "已检测到虚拟显示器并已激活，可直接选择该虚拟屏（如 display-1）开始扩展副屏；"
+            "不用时可一键收起，避免鼠标误滑进副屏。"
         )
     if has_virtual_adapter:
         return (
-            "已检测到虚拟显示适配器但尚未启用，请打开 Windows「设置 → 系统 → 显示」，"
-            "选择该虚拟显示器并设为「扩展这些显示器」，然后重新检测。"
+            "已检测到虚拟显示适配器，当前已收起（单屏防丢鼠标模式）；"
+            "点击「手动展开虚拟屏」或直接「启动有线副屏」时会自动按需展开（或在系统显示中设为「扩展这些显示器」）。"
         )
     return (
         "未检测到虚拟显示器，建议安装开源 Virtual Display Driver (MTT) 或 IddSampleDriver 后重启；"
@@ -701,16 +813,16 @@ def get_virtual_display_status(
         mock_monitors = monitors if monitors is not None else _mock_monitors()
         active_count = len(mock_monitors)
         has_active = any(item.is_virtual for item in mock_monitors)
-        adapters = ["MTT Virtual Display Driver"] if has_active else []
+        adapters = ["MTT Virtual Display Driver"]
         return VirtualDisplayStatus(
             adapters=adapters,
-            has_virtual_adapter=bool(adapters),
+            has_virtual_adapter=True,
             has_active_virtual_monitor=has_active,
             active_monitor_count=active_count,
-            open_source_vdd_installed=has_active,
+            open_source_vdd_installed=True,
             recommended_action=_recommended_action(
                 has_active_virtual_monitor=has_active,
-                has_virtual_adapter=bool(adapters),
+                has_virtual_adapter=True,
             ),
         )
 
@@ -791,6 +903,398 @@ def build_vdd_resolution_snippet(width: int, height: int, refresh_hz: int = 60) 
     )
 
 
+# ---------------------------------------------------------------------------
+# Win32 CCD 虚拟副屏无弹窗展开 / 收起（无需管理员权限）
+# ---------------------------------------------------------------------------
+
+
+def _luid_key(luid: _LUID) -> tuple[int, int]:
+    return (int(luid.LowPart), int(luid.HighPart))
+
+
+def _query_display_config(
+    user32: Any,
+    flags: int,
+) -> tuple[list[_DISPLAYCONFIG_PATH_INFO], list[_DISPLAYCONFIG_MODE_INFO]]:
+    """调用 ``GetDisplayConfigBufferSizes`` + ``QueryDisplayConfig``。"""
+
+    user32.GetDisplayConfigBufferSizes.argtypes = [
+        ctypes.c_uint32,
+        ctypes.POINTER(ctypes.c_uint32),
+        ctypes.POINTER(ctypes.c_uint32),
+    ]
+    user32.GetDisplayConfigBufferSizes.restype = ctypes.c_long
+
+    user32.QueryDisplayConfig.argtypes = [
+        ctypes.c_uint32,
+        ctypes.POINTER(ctypes.c_uint32),
+        ctypes.POINTER(_DISPLAYCONFIG_PATH_INFO),
+        ctypes.POINTER(ctypes.c_uint32),
+        ctypes.POINTER(_DISPLAYCONFIG_MODE_INFO),
+        ctypes.c_void_p,
+    ]
+    user32.QueryDisplayConfig.restype = ctypes.c_long
+
+    for _ in range(4):
+        num_paths = ctypes.c_uint32(0)
+        num_modes = ctypes.c_uint32(0)
+        rc = int(user32.GetDisplayConfigBufferSizes(flags, ctypes.byref(num_paths), ctypes.byref(num_modes)))
+        if rc != _ERROR_SUCCESS:
+            raise OSError(f"GetDisplayConfigBufferSizes 失败（错误码 {rc}）")
+        if num_paths.value == 0:
+            return ([], [])
+
+        paths_arr = (_DISPLAYCONFIG_PATH_INFO * num_paths.value)()
+        modes_count = max(1, num_modes.value)
+        modes_arr = (_DISPLAYCONFIG_MODE_INFO * modes_count)()
+        rc = int(
+            user32.QueryDisplayConfig(
+                flags,
+                ctypes.byref(num_paths),
+                paths_arr,
+                ctypes.byref(num_modes),
+                modes_arr,
+                None,
+            )
+        )
+        if rc == _ERROR_INSUFFICIENT_BUFFER:
+            continue
+        if rc != _ERROR_SUCCESS:
+            raise OSError(f"QueryDisplayConfig 失败（错误码 {rc}）")
+        return (list(paths_arr[: num_paths.value]), list(modes_arr[: num_modes.value]))
+
+    raise OSError("QueryDisplayConfig 重试多次仍缓冲区不足")
+
+
+def _ccd_device_info(user32: Any, struct_obj: ctypes.Structure) -> bool:
+    user32.DisplayConfigGetDeviceInfo.argtypes = [ctypes.c_void_p]
+    user32.DisplayConfigGetDeviceInfo.restype = ctypes.c_long
+    return int(user32.DisplayConfigGetDeviceInfo(ctypes.byref(struct_obj))) == _ERROR_SUCCESS
+
+
+def _is_virtual_ccd_path(
+    user32: Any,
+    path: _DISPLAYCONFIG_PATH_INFO,
+    gdi_map: dict[str, dict[str, Any]],
+) -> bool:
+    """结合 GDI 适配器表与 CCD 目标/适配器路径，精准判断该路径是否属于虚拟显示器。"""
+
+    candidates: list[str] = []
+
+    # 1. Source GDI 设备名（如 \\.\DISPLAY2），对照 _enum_display_devices()
+    src_info = _DISPLAYCONFIG_SOURCE_DEVICE_NAME()
+    src_info.header.type = _DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME
+    src_info.header.size = ctypes.sizeof(_DISPLAYCONFIG_SOURCE_DEVICE_NAME)
+    src_info.header.adapterId = path.sourceInfo.adapterId
+    src_info.header.id = path.sourceInfo.id
+    if _ccd_device_info(user32, src_info):
+        gdi_name = (src_info.viewGdiDeviceName or "").strip()
+        if gdi_name:
+            entry = gdi_map.get(gdi_name.upper())
+            if entry:
+                if entry.get("adapter"):
+                    candidates.append(str(entry["adapter"]))
+                candidates.extend(str(m) for m in (entry.get("monitors") or []) if m)
+                candidates.extend(str(m) for m in (entry.get("monitor_ids") or []) if m)
+
+    # 2. Target 友好名与设备路径（如 \\?\DISPLAY#MTT1337#...）
+    tgt_info = _DISPLAYCONFIG_TARGET_DEVICE_NAME()
+    tgt_info.header.type = _DISPLAYCONFIG_DEVICE_INFO_GET_TARGET_NAME
+    tgt_info.header.size = ctypes.sizeof(_DISPLAYCONFIG_TARGET_DEVICE_NAME)
+    tgt_info.header.adapterId = path.targetInfo.adapterId
+    tgt_info.header.id = path.targetInfo.id
+    if _ccd_device_info(user32, tgt_info):
+        if tgt_info.monitorFriendlyDeviceName:
+            candidates.append(tgt_info.monitorFriendlyDeviceName)
+        if tgt_info.monitorDevicePath:
+            candidates.append(tgt_info.monitorDevicePath)
+
+    # 3. Adapter 设备路径（如 \\?\ROOT#DISPLAY#0000#... / MTTVDD / IDD）
+    adp_info = _DISPLAYCONFIG_ADAPTER_NAME()
+    adp_info.header.type = _DISPLAYCONFIG_DEVICE_INFO_GET_ADAPTER_NAME
+    adp_info.header.size = ctypes.sizeof(_DISPLAYCONFIG_ADAPTER_NAME)
+    adp_info.header.adapterId = path.targetInfo.adapterId
+    adp_info.header.id = 0
+    if _ccd_device_info(user32, adp_info):
+        if adp_info.adapterDevicePath:
+            candidates.append(adp_info.adapterDevicePath)
+
+    for text in candidates:
+        is_virt, _kind = classify_virtual_adapter(text)
+        if is_virt:
+            return True
+        low = text.lower()
+        if "root#display#" in low or "root\\display" in low or "vdd" in low:
+            return True
+    return False
+
+
+def _clone_path(path: _DISPLAYCONFIG_PATH_INFO, *, active: bool | None = None, reset_modes: bool = False) -> _DISPLAYCONFIG_PATH_INFO:
+    copied = _DISPLAYCONFIG_PATH_INFO()
+    ctypes.memmove(ctypes.byref(copied), ctypes.byref(path), ctypes.sizeof(_DISPLAYCONFIG_PATH_INFO))
+    if active is True:
+        copied.flags |= _DISPLAYCONFIG_PATH_ACTIVE
+    elif active is False:
+        copied.flags &= ~_DISPLAYCONFIG_PATH_ACTIVE
+    if reset_modes:
+        copied.sourceInfo.modeInfoIdx = _DISPLAYCONFIG_PATH_MODE_IDX_INVALID
+        copied.targetInfo.modeInfoIdx = _DISPLAYCONFIG_PATH_MODE_IDX_INVALID
+    return copied
+
+
+def _apply_display_config(
+    user32: Any,
+    paths: list[_DISPLAYCONFIG_PATH_INFO],
+    modes: list[_DISPLAYCONFIG_MODE_INFO] | None,
+    flags: int,
+) -> int:
+    user32.SetDisplayConfig.argtypes = [
+        ctypes.c_uint32,
+        ctypes.POINTER(_DISPLAYCONFIG_PATH_INFO),
+        ctypes.c_uint32,
+        ctypes.POINTER(_DISPLAYCONFIG_MODE_INFO),
+        ctypes.c_uint32,
+    ]
+    user32.SetDisplayConfig.restype = ctypes.c_long
+
+    if not paths:
+        return int(user32.SetDisplayConfig(0, None, 0, None, flags))
+
+    paths_arr = (_DISPLAYCONFIG_PATH_INFO * len(paths))(*paths)
+    if modes:
+        modes_arr = (_DISPLAYCONFIG_MODE_INFO * len(modes))(*modes)
+        return int(user32.SetDisplayConfig(len(paths), paths_arr, len(modes), modes_arr, flags))
+    return int(user32.SetDisplayConfig(len(paths), paths_arr, 0, None, flags))
+
+
+def _fallback_display_switch(want_active: bool, *, physical_count: int) -> dict[str, Any] | None:
+    """单物理屏场景下通过系统内置 ``DisplaySwitch.exe`` 兜底切换单屏/扩展（零 UAC 弹窗）。"""
+
+    if physical_count != 1:
+        return None
+    flag = "/extend" if want_active else "/internal"
+    try:
+        subprocess.run(
+            ["DisplaySwitch.exe", flag],
+            check=False,
+            timeout=5.0,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            **hidden_subprocess_kwargs(),
+        )
+    except OSError:
+        return None
+
+    deadline = time.monotonic() + 2.5
+    monitors = enumerate_monitors()
+    virt = next((m for m in monitors if m.is_virtual), None)
+    while (virt is not None) != want_active and time.monotonic() < deadline:
+        time.sleep(0.2)
+        monitors = enumerate_monitors()
+        virt = next((m for m in monitors if m.is_virtual), None)
+
+    if (virt is not None) != want_active:
+        return None
+
+    return {
+        "active": want_active,
+        "changed": True,
+        "activeMonitorCount": len(monitors),
+        "virtualMonitor": virt.to_api() if virt else None,
+        "method": f"displayswitch-{flag.lstrip('/')}",
+        "message": (
+            "已自动展开虚拟扩展副屏"
+            if want_active
+            else "已收起虚拟副屏并切回物理主屏，鼠标不再滑出屏幕"
+        ),
+    }
+
+
+def _set_virtual_display_active_win32(active: bool) -> dict[str, Any]:
+    """通过 Win32 CCD API 精准展开/收起虚拟副屏（零 UAC 弹窗、保留物理多屏，单物理屏自动兜底 DisplaySwitch）。"""
+
+    user32 = ctypes.WinDLL("user32", use_last_error=True)
+    gdi_map = {
+        (entry.get("device_name") or "").upper(): entry
+        for entry in _enum_display_devices()
+        if entry.get("device_name")
+    }
+
+    active_paths, active_modes = _query_display_config(user32, _QDC_ONLY_ACTIVE_PATHS)
+    active_virtual = [p for p in active_paths if _is_virtual_ccd_path(user32, p, gdi_map)]
+    active_physical = [p for p in active_paths if not _is_virtual_ccd_path(user32, p, gdi_map)]
+
+    if not active:
+        if not active_virtual:
+            monitors = enumerate_monitors()
+            return {
+                "active": False,
+                "changed": False,
+                "activeMonitorCount": len(monitors),
+                "virtualMonitor": None,
+                "method": "noop",
+                "message": "虚拟副屏当前已处于收起状态（单屏模式）",
+            }
+        if not active_physical:
+            raise ApiError(
+                ErrorCode.BAD_REQUEST,
+                "当前仅有虚拟显示器处于活动状态，为防止电脑黑屏已拒绝关闭",
+            )
+
+        keep_paths = [_clone_path(p, active=True) for p in active_physical]
+        apply_flags = (
+            _SDC_APPLY
+            | _SDC_USE_SUPPLIED_DISPLAY_CONFIG
+            | _SDC_ALLOW_CHANGES
+            | _SDC_SAVE_TO_DATABASE
+        )
+        rc = _apply_display_config(user32, keep_paths, active_modes, apply_flags)
+        method = "ccd-keep-physical"
+        if rc != _ERROR_SUCCESS:
+            keep_nomode = [_clone_path(p, active=True, reset_modes=True) for p in active_physical]
+            rc = _apply_display_config(user32, keep_nomode, None, apply_flags)
+            method = "ccd-keep-physical-nomode"
+        if rc != _ERROR_SUCCESS:
+            fallback = _fallback_display_switch(False, physical_count=len(active_physical))
+            if fallback is not None:
+                return fallback
+            raise ApiError(
+                ErrorCode.INTERNAL,
+                f"收起虚拟副屏失败（SetDisplayConfig 返回错误码 {rc}），请确认处于已解锁桌面或按 Win+P 选择「仅电脑屏幕」",
+            )
+
+        monitors = enumerate_monitors()
+        virt_after = next((m for m in monitors if m.is_virtual), None)
+        return {
+            "active": virt_after is not None,
+            "changed": True,
+            "activeMonitorCount": len(monitors),
+            "virtualMonitor": virt_after.to_api() if virt_after else None,
+            "method": method,
+            "message": "已收起虚拟副屏并切回物理主屏，鼠标不再滑出屏幕",
+        }
+
+    # active == True：按需展开虚拟副屏
+    if active_virtual:
+        monitors = enumerate_monitors()
+        virt_now = next((m for m in monitors if m.is_virtual), None)
+        return {
+            "active": True,
+            "changed": False,
+            "activeMonitorCount": len(monitors),
+            "virtualMonitor": virt_now.to_api() if virt_now else None,
+            "method": "noop",
+            "message": "虚拟副屏当前已处于展开状态",
+        }
+
+    all_paths, all_modes = _query_display_config(user32, _QDC_ALL_PATHS)
+    base_physical = [
+        p
+        for p in all_paths
+        if bool(p.flags & _DISPLAYCONFIG_PATH_ACTIVE) and not _is_virtual_ccd_path(user32, p, gdi_map)
+    ]
+    used_sources = {
+        (_luid_key(p.sourceInfo.adapterId), int(p.sourceInfo.id))
+        for p in base_physical
+    }
+
+    virtual_candidates: list[_DISPLAYCONFIG_PATH_INFO] = []
+    seen_targets: set[tuple[tuple[int, int], int]] = set()
+    for p in all_paths:
+        if bool(p.flags & _DISPLAYCONFIG_PATH_ACTIVE):
+            continue
+        if not p.targetInfo.targetAvailable:
+            continue
+        if not _is_virtual_ccd_path(user32, p, gdi_map):
+            continue
+        src_key = (_luid_key(p.sourceInfo.adapterId), int(p.sourceInfo.id))
+        if src_key in used_sources:
+            continue
+        tgt_key = (_luid_key(p.targetInfo.adapterId), int(p.targetInfo.id))
+        if tgt_key in seen_targets:
+            continue
+        seen_targets.add(tgt_key)
+        virtual_candidates.append(p)
+        break
+
+    if not virtual_candidates:
+        raise ApiError(
+            ErrorCode.BAD_REQUEST,
+            "未检测到可展开的虚拟显示器输出（请确认已安装虚拟显示器驱动，若曾在设备管理器禁用过请先启用一次）",
+        )
+
+    apply_flags = (
+        _SDC_APPLY
+        | _SDC_USE_SUPPLIED_DISPLAY_CONFIG
+        | _SDC_ALLOW_CHANGES
+        | _SDC_SAVE_TO_DATABASE
+    )
+    chosen = virtual_candidates[0]
+    new_paths = [_clone_path(p, active=True) for p in base_physical] + [
+        _clone_path(chosen, active=True, reset_modes=True)
+    ]
+    rc = _apply_display_config(user32, new_paths, all_modes, apply_flags)
+    method = "ccd-enable-virtual"
+    if rc != _ERROR_SUCCESS:
+        new_paths_nomode = [_clone_path(p, active=True, reset_modes=True) for p in base_physical] + [
+            _clone_path(chosen, active=True, reset_modes=True)
+        ]
+        rc = _apply_display_config(user32, new_paths_nomode, None, apply_flags)
+        method = "ccd-enable-virtual-nomode"
+    if rc != _ERROR_SUCCESS and len(base_physical) == 1:
+        rc = _apply_display_config(user32, [], None, _SDC_APPLY | _SDC_TOPOLOGY_EXTEND | _SDC_ALLOW_CHANGES)
+        method = "ccd-topology-extend"
+    if rc != _ERROR_SUCCESS:
+        fallback = _fallback_display_switch(True, physical_count=len(base_physical))
+        if fallback is not None:
+            return fallback
+        raise ApiError(
+            ErrorCode.INTERNAL,
+            f"展开虚拟副屏失败（SetDisplayConfig 返回错误码 {rc}），请确认处于已解锁桌面或按 Win+P 选择「扩展」",
+        )
+
+    monitors = enumerate_monitors()
+    virt_after = next((m for m in monitors if m.is_virtual), None)
+    return {
+        "active": virt_after is not None,
+        "changed": True,
+        "activeMonitorCount": len(monitors),
+        "virtualMonitor": virt_after.to_api() if virt_after else None,
+        "method": method,
+        "message": "已自动展开虚拟扩展副屏",
+    }
+
+
+def set_virtual_display_active(active: bool, *, mock: bool = False) -> dict[str, Any]:
+    """无弹窗展开或收起 Windows 虚拟扩展副屏。
+
+    - ``active=True``：将已安装但断开的虚拟显示器重新挂载为扩展屏（Windows 自动记忆分辨率/刷新率/位置）；
+    - ``active=False``：仅断开虚拟显示器，保留所有物理显示器，避免未开应用时鼠标滑出主屏。
+    """
+
+    global _MOCK_VIRTUAL_DISPLAY_ACTIVE
+    want_active = bool(active)
+
+    if mock:
+        changed = _MOCK_VIRTUAL_DISPLAY_ACTIVE != want_active
+        _MOCK_VIRTUAL_DISPLAY_ACTIVE = want_active
+        monitors = _mock_monitors()
+        virt = next((m for m in monitors if m.is_virtual), None)
+        return {
+            "active": want_active,
+            "changed": changed,
+            "activeMonitorCount": len(monitors),
+            "virtualMonitor": virt.to_api() if virt else None,
+            "method": "mock",
+            "message": "已展开虚拟扩展副屏（Mock）" if want_active else "已收起虚拟副屏（Mock）",
+        }
+
+    if sys.platform != "win32":
+        raise ApiError(ErrorCode.BAD_REQUEST, "虚拟扩展副屏开关仅支持 Windows 系统")
+
+    return _set_virtual_display_active_win32(want_active)
+
+
 __all__ = [
     "MonitorInfo",
     "VirtualDisplayStatus",
@@ -800,5 +1304,6 @@ __all__ = [
     "classify_virtual_adapter",
     "enumerate_monitors",
     "get_virtual_display_status",
+    "set_virtual_display_active",
     "build_vdd_resolution_snippet",
 ]

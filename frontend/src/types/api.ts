@@ -196,7 +196,20 @@ export interface DisplayOverview {
   virtualDisplay: VirtualDisplayStatus
   encoders: string[]
   ffmpegAvailable: boolean
+  autoManageVirtualDisplay?: boolean
   session: DisplaySessionStatus
+}
+
+export interface VirtualDisplayToggleResult {
+  result: {
+    active: boolean
+    changed: boolean
+    activeMonitorCount: number
+    virtualMonitor: DisplayMonitorInfo | null
+    method: string
+    message: string
+  }
+  overview: DisplayOverview
 }
 
 export interface StartDisplayPayload {
@@ -208,6 +221,7 @@ export interface StartDisplayPayload {
   encoder?: string
   captureMode?: string
   touchEnabled?: boolean
+  autoManageVirtual?: boolean
 }
 
 export interface OpenTabletResult {

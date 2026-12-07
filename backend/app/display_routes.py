@@ -6,6 +6,8 @@ REST（统一 ``{code,data,message}``）：
 - ``POST /api/display/stop``
 - ``POST /api/display/open-tablet``
 - ``POST /api/display/touch``
+- ``POST /api/display/virtual-display``
+- ``POST /api/display/auto-manage``
 - ``GET  /api/display/vdd-config``
 
 WebSocket：
@@ -56,6 +58,7 @@ class StartDisplayBody(BaseModel):
     encoder: str = Field(default="auto")
     captureMode: str = Field(default="auto")
     touchEnabled: bool = True
+    autoManageVirtual: bool | None = None
 
 
 class OpenTabletBody(BaseModel):
@@ -63,6 +66,14 @@ class OpenTabletBody(BaseModel):
 
 
 class TouchToggleBody(BaseModel):
+    enabled: bool
+
+
+class VirtualDisplayToggleBody(BaseModel):
+    active: bool
+
+
+class AutoManageBody(BaseModel):
     enabled: bool
 
 
@@ -83,6 +94,7 @@ async def display_start(request: Request, body: StartDisplayBody, ctx: Ctx) -> d
         encoder=body.encoder,
         capture_mode=body.captureMode,
         touch_enabled=body.touchEnabled,
+        auto_manage_virtual=body.autoManageVirtual,
     )
     session = await ctx.display.start_session(cfg, server_port=server_port)
     return ok(session)
@@ -101,6 +113,16 @@ async def display_open_tablet(body: OpenTabletBody, ctx: Ctx) -> dict[str, Any]:
 @display_router.post("/api/display/touch")
 async def display_touch(body: TouchToggleBody, ctx: Ctx) -> dict[str, Any]:
     return ok(ctx.display.set_touch_enabled(body.enabled))
+
+
+@display_router.post("/api/display/virtual-display")
+async def display_virtual_toggle(body: VirtualDisplayToggleBody, ctx: Ctx) -> dict[str, Any]:
+    return ok(await ctx.display.set_virtual_display(body.active))
+
+
+@display_router.post("/api/display/auto-manage")
+async def display_auto_manage(body: AutoManageBody, ctx: Ctx) -> dict[str, Any]:
+    return ok(ctx.display.set_auto_manage_virtual_display(body.enabled))
 
 
 @display_router.get("/api/display/vdd-config")

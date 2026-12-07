@@ -12,11 +12,17 @@ from app.display_monitors import (
     VIRTUAL_ADAPTER_KEYWORDS,
     MonitorInfo,
     VirtualDisplayStatus,
+    _DISPLAYCONFIG_ADAPTER_NAME,
+    _DISPLAYCONFIG_MODE_INFO,
+    _DISPLAYCONFIG_PATH_INFO,
+    _DISPLAYCONFIG_SOURCE_DEVICE_NAME,
+    _DISPLAYCONFIG_TARGET_DEVICE_NAME,
     build_vdd_resolution_snippet,
     classify_virtual_adapter,
     ensure_dpi_aware,
     enumerate_monitors,
     get_virtual_display_status,
+    set_virtual_display_active,
 )
 from app.errors import ApiError, ErrorCode
 
@@ -390,3 +396,39 @@ def test_vdd_snippet_accepts_numeric_strings() -> None:
     assert "<width>2560</width>" in snippet
     assert "<height>1600</height>" in snippet
     assert "<refresh_rate>120</refresh_rate>" in snippet
+
+
+# ---------------------------------------------------------------------------
+# Win32 CCD 结构体大小校验与 Mock 虚拟屏开关
+# ---------------------------------------------------------------------------
+
+
+def test_ccd_struct_sizes_match_win32_abi() -> None:
+    import ctypes
+
+    assert ctypes.sizeof(_DISPLAYCONFIG_PATH_INFO) == 72
+    assert ctypes.sizeof(_DISPLAYCONFIG_MODE_INFO) == 64
+    assert ctypes.sizeof(_DISPLAYCONFIG_SOURCE_DEVICE_NAME) == 84
+    assert ctypes.sizeof(_DISPLAYCONFIG_TARGET_DEVICE_NAME) == 420
+    assert ctypes.sizeof(_DISPLAYCONFIG_ADAPTER_NAME) == 276
+
+
+def test_mock_set_virtual_display_active_toggles_and_restores() -> None:
+    try:
+        off_res = set_virtual_display_active(False, mock=True)
+        assert off_res["active"] is False
+        assert off_res["activeMonitorCount"] == 1
+        assert len(enumerate_monitors(mock=True)) == 1
+        st_off = get_virtual_display_status(mock=True)
+        assert st_off.has_virtual_adapter is True
+        assert st_off.has_active_virtual_monitor is False
+
+        on_res = set_virtual_display_active(True, mock=True)
+        assert on_res["active"] is True
+        assert on_res["changed"] is True
+        assert on_res["activeMonitorCount"] == 2
+        assert len(enumerate_monitors(mock=True)) == 2
+        st_on = get_virtual_display_status(mock=True)
+        assert st_on.has_active_virtual_monitor is True
+    finally:
+        set_virtual_display_active(True, mock=True)

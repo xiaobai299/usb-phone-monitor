@@ -32,6 +32,7 @@ const ENCODER_LABELS: Record<string, string> = {
 }
 
 const DISPLAY_PREFS_KEY = 'uphone.display.prefs.v1'
+const AUTO_VIRTUAL_MONITOR_ID = 'auto-virtual'
 
 interface StoredDisplayPrefs {
   serial?: string
@@ -42,6 +43,7 @@ interface StoredDisplayPrefs {
   captureMode?: string
   touchEnabled?: boolean
   autoOpenTablet?: boolean
+  autoManageVirtual?: boolean
 }
 
 function loadDisplayPrefs(): StoredDisplayPrefs {
@@ -84,9 +86,13 @@ function chooseDefaultDevice(devices: DeviceInfo[], savedSerial: string): string
   return devices[0]?.serial ?? ''
 }
 
-function chooseDefaultMonitor(monitors: DisplayMonitorInfo[]): string {
+function chooseDefaultMonitor(
+  monitors: DisplayMonitorInfo[],
+  hasCollapsedVirtual: boolean,
+): string {
   const virtualMon = monitors.find(item => item.isVirtual)
   if (virtualMon) return virtualMon.id
+  if (hasCollapsedVirtual) return AUTO_VIRTUAL_MONITOR_ID
   const secondary = monitors.find(item => !item.primary)
   if (secondary) return secondary.id
   return monitors[0]?.id ?? ''
@@ -114,6 +120,9 @@ export function ExtendDisplayPanel({
   const [captureMode, setCaptureMode] = useState(() => initialPrefs.captureMode ?? 'auto')
   const [touchEnabled, setTouchEnabled] = useState(() => initialPrefs.touchEnabled ?? true)
   const [autoOpenTablet, setAutoOpenTablet] = useState(() => initialPrefs.autoOpenTablet ?? true)
+  const [autoManageVirtual, setAutoManageVirtual] = useState(
+    () => initialPrefs.autoManageVirtual ?? true,
+  )
 
   const [showVddGuide, setShowVddGuide] = useState(false)
   const [vddWidth, setVddWidth] = useState(2560)
@@ -133,12 +142,20 @@ export function ExtendDisplayPanel({
       const data = await api.displayMonitors()
       setOverview(data)
       onSessionActiveChange?.(Boolean(data.session?.active))
+      const hasCollapsedVirtual = Boolean(
+        data.virtualDisplay?.hasVirtualAdapter && !data.virtualDisplay?.hasActiveVirtualMonitor,
+      )
       setSelectedMonitorId(prev => {
+        if (prev === AUTO_VIRTUAL_MONITOR_ID) {
+          const activeVirt = data.monitors.find(m => m.isVirtual)
+          if (activeVirt) return activeVirt.id
+          if (hasCollapsedVirtual) return AUTO_VIRTUAL_MONITOR_ID
+        }
         if (prev && data.monitors.some(m => m.id === prev)) return prev
         if (data.session?.monitor?.id && data.monitors.some(m => m.id === data.session.monitor?.id)) {
           return data.session.monitor.id
         }
-        return chooseDefaultMonitor(data.monitors)
+        return chooseDefaultMonitor(data.monitors, hasCollapsedVirtual)
       })
       if (data.session?.active) {
         setTouchEnabled(Boolean(data.session.touchEnabled))
@@ -175,8 +192,26 @@ export function ExtendDisplayPanel({
       captureMode,
       touchEnabled,
       autoOpenTablet,
+      autoManageVirtual,
     })
-  }, [selectedSerial, fps, maxWidth, bitRate, encoder, captureMode, touchEnabled, autoOpenTablet])
+  }, [
+    selectedSerial,
+    fps,
+    maxWidth,
+    bitRate,
+    encoder,
+    captureMode,
+    touchEnabled,
+    autoOpenTablet,
+    autoManageVirtual,
+  ])
+
+  useEffect(() => {
+    if (!backendOnline) return
+    void api.displayAutoManage(autoManageVirtual).catch(() => {
+      // 静默忽略启动瞬间的网络抖动
+    })
+  }, [backendOnline, autoManageVirtual])
 
   const loadVddSnippet = useCallback(async (w: number, h: number, hz: number) => {
     try {
@@ -206,7 +241,11 @@ export function ExtendDisplayPanel({
   const monitors = overview?.monitors ?? []
   const virtualDisplay = overview?.virtualDisplay ?? null
   const encoders = overview?.encoders ?? []
+  const hasCollapsedVirtual = Boolean(
+    virtualDisplay?.hasVirtualAdapter && !virtualDisplay?.hasActiveVirtualMonitor,
+  )
   const selectedMonitor = monitors.find(item => item.id === selectedMonitorId) ?? null
+  const isAutoVirtualSelected = selectedMonitorId === AUTO_VIRTUAL_MONITOR_ID && hasCollapsedVirtual
 
   const handleStart = async () => {
     if (!selectedMonitorId || busy) return
@@ -222,8 +261,12 @@ export function ExtendDisplayPanel({
         encoder,
         captureMode,
         touchEnabled,
+        autoManageVirtual,
       })
       setOverview(prev => (prev ? { ...prev, session: nextSession } : prev))
+      if (nextSession.monitor?.id) {
+        setSelectedMonitorId(nextSession.monitor.id)
+      }
       onSessionActiveChange?.(Boolean(nextSession.active))
 
       if (autoOpenTablet && selectedSerial) {
@@ -267,11 +310,58 @@ export function ExtendDisplayPanel({
       setOverview(prev => (prev ? { ...prev, session: nextSession } : prev))
       onSessionActiveChange?.(false)
       setShowPreviewModal(false)
-      setFeedback({ ok: true, text: '已停止有线副屏并清理 USB 隧道' })
+      setFeedback({
+        ok: true,
+        text: autoManageVirtual
+          ? '已停止有线副屏、清理 USB 隧道并自动收起虚拟副屏（已切回单屏防丢鼠标）'
+          : '已停止有线副屏并清理 USB 隧道',
+      })
     } catch (err) {
       setFeedback({ ok: false, text: errorMessage(err) })
     } finally {
       setBusy(null)
+      void loadOverview(true)
+    }
+  }
+
+  const handleToggleVirtualDisplay = async (nextActive: boolean) => {
+    if (busy) return
+    setBusy('virtual')
+    setFeedback(null)
+    try {
+      const data = await api.displayVirtualToggle(nextActive)
+      setOverview(data.overview)
+      onSessionActiveChange?.(Boolean(data.overview.session?.active))
+      if (nextActive) {
+        const virt = data.overview.monitors.find(item => item.isVirtual)
+        if (virt) setSelectedMonitorId(virt.id)
+      } else {
+        setSelectedMonitorId(
+          data.overview.virtualDisplay?.hasVirtualAdapter
+            ? AUTO_VIRTUAL_MONITOR_ID
+            : (data.overview.monitors[0]?.id ?? ''),
+        )
+      }
+      setFeedback({ ok: true, text: data.result.message })
+    } catch (err) {
+      setFeedback({ ok: false, text: errorMessage(err) })
+    } finally {
+      setBusy(null)
+    }
+  }
+
+  const handleToggleAutoManage = async (next: boolean) => {
+    setAutoManageVirtual(next)
+    try {
+      await api.displayAutoManage(next)
+      setFeedback({
+        ok: true,
+        text: next
+          ? '已开启按需自动管理：未启动、停止、拔线或关闭应用时自动收起虚拟副屏'
+          : '已关闭自动收起：虚拟副屏将保持你手动设置的展开/收起状态',
+      })
+    } catch (err) {
+      setFeedback({ ok: false, text: errorMessage(err) })
     }
   }
 
@@ -397,25 +487,49 @@ export function ExtendDisplayPanel({
           className={`flex flex-wrap items-center gap-3 rounded-xl border px-4 py-3 text-xs ${
             virtualDisplay.hasActiveVirtualMonitor
               ? 'border-emerald-400/30 bg-emerald-500/10 text-emerald-200'
-              : 'border-amber-400/30 bg-amber-400/10 text-amber-100'
+              : virtualDisplay.hasVirtualAdapter
+                ? 'border-cyan-400/30 bg-cyan-500/10 text-cyan-100'
+                : 'border-amber-400/30 bg-amber-400/10 text-amber-100'
           }`}
         >
           <span
             className={`inline-block h-2 w-2 shrink-0 rounded-full ${
-              virtualDisplay.hasActiveVirtualMonitor ? 'bg-emerald-400' : 'bg-amber-400'
+              virtualDisplay.hasActiveVirtualMonitor
+                ? 'bg-emerald-400'
+                : virtualDisplay.hasVirtualAdapter
+                  ? 'bg-cyan-400'
+                  : 'bg-amber-400'
             }`}
           />
           <div className="min-w-0 flex-1">
             <p className="font-medium">
               虚拟扩展屏状态：当前活动显示器 {virtualDisplay.activeMonitorCount} 块
               {virtualDisplay.hasActiveVirtualMonitor
-                ? '（已激活虚拟副屏，可直接拖拽窗口扩展工作）'
+                ? '（虚拟副屏已展开，可直接拖拽窗口扩展工作）'
                 : virtualDisplay.hasVirtualAdapter
-                  ? '（检测到已安装虚拟显示适配器，但尚未在 Windows 显示设置中扩展启用）'
+                  ? '（虚拟副屏已收起 · 单屏防丢鼠标模式，启动副屏时将自动展开）'
                   : '（尚未安装虚拟显示器驱动，可先选主屏体验，或按指引安装开源 Virtual Display Driver）'}
             </p>
             <p className="mt-0.5 text-[11px] opacity-85">{virtualDisplay.recommendedAction}</p>
           </div>
+          {virtualDisplay.hasVirtualAdapter && (
+            <button
+              type="button"
+              className={
+                virtualDisplay.hasActiveVirtualMonitor
+                  ? 'btn shrink-0 border-amber-400/40 bg-amber-500/15 text-amber-100 hover:bg-amber-500/25'
+                  : 'btn shrink-0 border-cyan-400/40 bg-cyan-500/15 text-cyan-100 hover:bg-cyan-500/25'
+              }
+              disabled={!backendOnline || busy !== null}
+              onClick={() => void handleToggleVirtualDisplay(!virtualDisplay.hasActiveVirtualMonitor)}
+            >
+              {busy === 'virtual'
+                ? '切换中…'
+                : virtualDisplay.hasActiveVirtualMonitor
+                  ? '收起虚拟屏（切回单屏）'
+                  : '手动展开虚拟屏'}
+            </button>
+          )}
           <button
             type="button"
             className="btn shrink-0"
@@ -649,12 +763,42 @@ export function ExtendDisplayPanel({
                   </button>
                 )
               })}
+              {hasCollapsedVirtual && (
+                <button
+                  type="button"
+                  onClick={() => setSelectedMonitorId(AUTO_VIRTUAL_MONITOR_ID)}
+                  className={`rounded-xl border border-dashed p-3.5 text-left transition ${
+                    isAutoVirtualSelected
+                      ? 'border-cyan-400/60 bg-cyan-400/[0.1] ring-1 ring-cyan-400/35'
+                      : 'border-white/15 bg-white/[0.02] hover:border-cyan-400/35 hover:bg-white/[0.04]'
+                  }`}
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <p className="truncate text-sm font-semibold text-slate-100">
+                        虚拟扩展副屏（按需自动展开）
+                      </p>
+                      <p className="mt-0.5 truncate font-mono text-[11px] text-slate-500">
+                        当前已收起 · 保持单屏不丢鼠标
+                      </p>
+                    </div>
+                    <span className="shrink-0 rounded border border-cyan-400/35 bg-cyan-400/15 px-1.5 py-0.5 text-[10px] text-cyan-200">
+                      推荐
+                    </span>
+                  </div>
+                  <p className="mt-3 rounded-lg border border-white/5 bg-black/25 px-2.5 py-2 text-[11px] leading-relaxed text-slate-300">
+                    点击右侧「启动有线副屏」时自动展开虚拟显示器（保留上次设好的分辨率与 144Hz 刷新率），停止、拔线或退出应用时自动收起。
+                  </p>
+                </button>
+              )}
             </div>
           )}
 
           {selectedMonitor && selectedMonitor.primary && !virtualDisplay?.hasActiveVirtualMonitor && (
             <p className="rounded-lg border border-white/10 bg-white/[0.02] px-3 py-2 text-[11px] text-slate-400">
-              提示：当前选中的是电脑主屏（镜像模式，适合先验证 USB 有线延迟与平板触控）；开启虚拟扩展屏后切换到虚拟副屏即可实现独立双屏工作。
+              {hasCollapsedVirtual
+                ? '提示：当前选中的是电脑主屏（镜像模式）；如需独立双屏，可直接点选上方「虚拟扩展副屏（按需自动展开）」。'
+                : '提示：当前选中的是电脑主屏（镜像模式，适合先验证 USB 有线延迟与平板触控）；开启虚拟扩展屏后切换到虚拟副屏即可实现独立双屏工作。'}
             </p>
           )}
         </section>
@@ -770,6 +914,21 @@ export function ExtendDisplayPanel({
                 建议：当前为高分辨率 + {fps} FPS 高刷模式，将码率提高到 20~30 Mbps 可显著减少文字压缩模糊（USB 带宽完全富裕）。
               </p>
             )}
+
+            <label className="flex items-center justify-between rounded-lg border border-white/10 bg-white/[0.02] px-3 py-2.5">
+              <div>
+                <p className="text-xs font-medium text-slate-200">按需自动展开 / 收起虚拟副屏（防丢鼠标）</p>
+                <p className="text-[10px] text-slate-500">
+                  平时保持单屏；启动副屏自动展开，停止、拔掉平板线或关闭应用时自动收起切回单屏。
+                </p>
+              </div>
+              <input
+                type="checkbox"
+                className="h-4 w-4 accent-cyan-400"
+                checked={autoManageVirtual}
+                onChange={event => void handleToggleAutoManage(event.target.checked)}
+              />
+            </label>
 
             <label className="flex items-center justify-between rounded-lg border border-white/10 bg-white/[0.02] px-3 py-2.5">
               <div>

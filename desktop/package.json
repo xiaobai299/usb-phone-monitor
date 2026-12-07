@@ -1,7 +1,7 @@
 {
   "name": "usb-phone-monitor",
   "productName": "USB Phone Monitor",
-  "version": "1.2.0",
+  "version": "1.2.1",
   "description": "USB 手机监控与 144Hz 有线扩展副屏桌面应用",
   "private": true,
   "main": "src/main.cjs",

@@ -56,6 +56,9 @@ _MIN_BITRATE = 1_000_000
 _MAX_BITRATE = 50_000_000
 _MIN_MAX_WIDTH = 0
 _MAX_MAX_WIDTH = 7680
+AUTO_VIRTUAL_MONITOR_ID = "auto-virtual"
+_VIRTUAL_MOUNT_TIMEOUT_SEC = 3.5
+_VIRTUAL_MOUNT_POLL_SEC = 0.2
 
 
 @dataclass(slots=True)
@@ -70,6 +73,7 @@ class DisplaySessionConfig:
     encoder: str = "auto"
     capture_mode: str = "auto"
     touch_enabled: bool = True
+    auto_manage_virtual: bool | None = None
 
 
 def _extract_sps_pps_nals(annexb_payload: bytes) -> bytes:
@@ -233,6 +237,12 @@ def _get_virtual_display_status(monitors: list[Any] | None = None, *, mock: bool
     return get_virtual_display_status(monitors, mock=mock)
 
 
+def _set_virtual_display_active(active: bool, *, mock: bool = False) -> dict[str, Any]:
+    from .display_monitors import set_virtual_display_active
+
+    return set_virtual_display_active(active, mock=mock)
+
+
 def _build_default_injector(*, dry_run: bool = False) -> Any:
     from .display_input import DesktopInputInjector
 
@@ -336,9 +346,11 @@ class ExtendDisplayManager:
         *,
         injector: Any | None = None,
         ffmpeg_path: str | None = None,
+        bus: Any | None = None,
     ) -> None:
         self.settings = settings
         self.adb = adb
+        self._bus = bus
         self._ffmpeg_explicit = ffmpeg_path
         self._ffmpeg_path: str | None = find_ffmpeg(ffmpeg_path)
         self._hub = DisplayHub()
@@ -373,23 +385,122 @@ class ExtendDisplayManager:
         self._touch_enabled: bool = True
         self._last_error: str = ""
         self._codec_string: str = "avc1.42001E"
+        self._auto_manage_virtual_display: bool = True
+        self._virtual_display_auto_activated: bool = False
 
         self._stop_event: asyncio.Event = asyncio.Event()
         self._capture_task: asyncio.Task[None] | None = None
         self._process: asyncio.subprocess.Process | None = None
+        self._device_watch_task: asyncio.Task[None] | None = None
+        self._bus_queue: asyncio.Queue[dict[str, Any]] | None = None
 
     # ---------------------------------------------------------------- 生命周期
     async def start(self) -> None:
-        """应用启动钩子：预探测 FFmpeg 与可用硬件编码器。"""
+        """应用启动钩子：预探测 FFmpeg、可用编码器，并监听绑定的平板拔线事件。"""
         if not self._ffmpeg_path:
             self._ffmpeg_path = find_ffmpeg(self._ffmpeg_explicit)
         if self._ffmpeg_path and not self.settings.mock:
             with contextlib.suppress(Exception):
                 await probe_encoders(self._ffmpeg_path)
+        if self._bus is not None and self._device_watch_task is None:
+            self._bus_queue = self._bus.subscribe()
+            self._device_watch_task = asyncio.create_task(
+                self._watch_device_disconnects(),
+                name="display-device-watch",
+            )
 
     async def stop(self) -> None:
-        """应用退出钩子：停止抓屏并清理 ADB Reverse 隧道。"""
+        """应用退出钩子：停止抓屏、清理 ADB 隧道，并按需自动收起虚拟副屏。"""
+        if self._device_watch_task is not None:
+            self._device_watch_task.cancel()
+            with contextlib.suppress(asyncio.CancelledError, Exception):
+                await self._device_watch_task
+            self._device_watch_task = None
+        if self._bus is not None and self._bus_queue is not None:
+            with contextlib.suppress(Exception):
+                self._bus.unsubscribe(self._bus_queue)
+            self._bus_queue = None
+
         await self.stop_session()
+
+        # 应用退出时若开启了自动管理且虚拟副屏仍挂在扩展模式，自动收起切回单屏防丢鼠标
+        if self._auto_manage_virtual_display and not self.settings.mock:
+            await self._collapse_virtual_display_if_active(reason="应用退出")
+
+    async def _watch_device_disconnects(self) -> None:
+        """监听绑定平板 USB 断开事件：拔线后自动停流并收起虚拟副屏。"""
+        queue = self._bus_queue
+        if queue is None:
+            return
+        try:
+            while True:
+                event = await queue.get()
+                if not isinstance(event, dict):
+                    continue
+                if event.get("type") != "device_disconnected":
+                    continue
+                serial = str(event.get("serial") or "").strip()
+                if serial and self._active and self._serial == serial:
+                    logger.info("检测到有线副屏绑定的设备 %s 已断开 USB，自动停止会话并按需收起虚拟副屏", serial)
+                    with contextlib.suppress(Exception):
+                        await self.stop_session()
+        except asyncio.CancelledError:
+            raise
+
+    async def _collapse_virtual_display_if_active(self, *, reason: str) -> bool:
+        """若当前存在活动虚拟副屏，则无弹窗收起并切回物理屏。"""
+        try:
+            status = _get_virtual_display_status(mock=bool(self.settings.mock))
+            if not getattr(status, "has_active_virtual_monitor", False):
+                return False
+            res = await asyncio.to_thread(_set_virtual_display_active, False, mock=bool(self.settings.mock))
+            logger.info("已自动收起虚拟副屏（原因：%s，方式：%s）", reason, res.get("method", "unknown"))
+            return bool(res.get("changed"))
+        except Exception as exc:
+            logger.warning("自动收起虚拟副屏失败（原因：%s）：%s", reason, exc)
+            return False
+
+    async def _wait_for_virtual_monitor(self, timeout_sec: float = _VIRTUAL_MOUNT_TIMEOUT_SEC) -> Any | None:
+        """等待 Windows 完成虚拟显示器挂载并返回对应的 MonitorInfo。"""
+        deadline = time.monotonic() + max(0.2, float(timeout_sec))
+        while True:
+            monitors = _enumerate_monitors(mock=bool(self.settings.mock))
+            virt = next((m for m in monitors if getattr(m, "is_virtual", False)), None)
+            if virt is not None and int(getattr(virt, "width", 0)) >= 640 and int(getattr(virt, "height", 0)) >= 480:
+                return virt
+            if self.settings.mock or time.monotonic() >= deadline:
+                return virt
+            await asyncio.sleep(_VIRTUAL_MOUNT_POLL_SEC)
+
+    def set_auto_manage_virtual_display(self, enabled: bool) -> dict[str, Any]:
+        """更新「按需自动展开/收起虚拟副屏」偏好。"""
+        self._auto_manage_virtual_display = bool(enabled)
+        return {"autoManageVirtualDisplay": self._auto_manage_virtual_display}
+
+    async def set_virtual_display(self, active: bool) -> dict[str, Any]:
+        """手动无弹窗展开或收起虚拟副屏。"""
+        want_active = bool(active)
+        async with self._lock:
+            if not want_active and self._active and self._monitor is not None and getattr(self._monitor, "is_virtual", False):
+                await self._stop_session_locked(collapse_virtual=False)
+
+            result = await asyncio.to_thread(
+                _set_virtual_display_active,
+                want_active,
+                mock=bool(self.settings.mock),
+            )
+            if want_active:
+                virt = await self._wait_for_virtual_monitor(timeout_sec=2.5)
+                if virt is not None:
+                    result["active"] = True
+                    result["virtualMonitor"] = virt.to_api()
+                self._virtual_display_auto_activated = False
+            else:
+                self._virtual_display_auto_activated = False
+
+        overview = await self.overview()
+        result["activeMonitorCount"] = len(overview["monitors"])
+        return {"result": result, "overview": overview}
 
     # ---------------------------------------------------------------- 概览与状态
     def _resolve_ffmpeg(self) -> str | None:
@@ -418,6 +529,7 @@ class ExtendDisplayManager:
             "virtualDisplay": vdd_status.to_api(),
             "encoders": encoders,
             "ffmpegAvailable": ffmpeg_available,
+            "autoManageVirtualDisplay": self._auto_manage_virtual_display,
             "session": self.status(),
         }
 
@@ -464,14 +576,37 @@ class ExtendDisplayManager:
 
     # ---------------------------------------------------------------- 会话启停
     async def start_session(self, config: DisplaySessionConfig, *, server_port: int) -> dict[str, Any]:
-        """启动新的有线扩展副屏会话（会自动关闭旧会话）。"""
+        """启动新的有线扩展副屏会话（会自动关闭旧会话，并在需要时自动展开虚拟副屏）。"""
         self._validate_config(config, server_port)
 
         async with self._lock:
-            await self._stop_session_locked()
+            if config.auto_manage_virtual is not None:
+                self._auto_manage_virtual_display = bool(config.auto_manage_virtual)
+
+            # 重启/更新参数时不收起虚拟副屏，避免屏幕来回闪烁
+            await self._stop_session_locked(collapse_virtual=False)
 
             monitors = _enumerate_monitors(mock=bool(self.settings.mock))
-            target_monitor = next((m for m in monitors if m.id == config.monitor_id), None)
+            target_monitor: Any | None = None
+            if config.monitor_id == AUTO_VIRTUAL_MONITOR_ID:
+                target_monitor = next((m for m in monitors if getattr(m, "is_virtual", False)), None)
+                if target_monitor is None:
+                    res = await asyncio.to_thread(
+                        _set_virtual_display_active,
+                        True,
+                        mock=bool(self.settings.mock),
+                    )
+                    if res.get("changed"):
+                        self._virtual_display_auto_activated = True
+                    target_monitor = await self._wait_for_virtual_monitor()
+                    if target_monitor is None:
+                        raise ApiError(
+                            ErrorCode.INTERNAL,
+                            "已尝试展开虚拟扩展副屏，但未能在 3.5 秒内检测到虚拟显示器，请检查虚拟显示驱动状态",
+                        )
+            else:
+                target_monitor = next((m for m in monitors if m.id == config.monitor_id), None)
+
             if target_monitor is None:
                 raise ApiError(ErrorCode.BAD_REQUEST, f"未找到目标显示器：{config.monitor_id}")
 
@@ -567,14 +702,16 @@ class ExtendDisplayManager:
 
             return self.status()
 
-    async def stop_session(self) -> dict[str, Any]:
-        """停止当前副屏会话，终止 FFmpeg 进程并移除 ADB Reverse 隧道。"""
+    async def stop_session(self, *, collapse_virtual: bool | None = None) -> dict[str, Any]:
+        """停止当前副屏会话，终止 FFmpeg 进程、移除 ADB 隧道，并按需收起虚拟副屏。"""
         async with self._lock:
-            await self._stop_session_locked()
+            await self._stop_session_locked(collapse_virtual=collapse_virtual)
             return self.status()
 
-    async def _stop_session_locked(self) -> None:
+    async def _stop_session_locked(self, *, collapse_virtual: bool | None = None) -> None:
         was_active = self._active
+        used_virtual = bool(self._monitor is not None and getattr(self._monitor, "is_virtual", False))
+        auto_activated = self._virtual_display_auto_activated
         self._stop_event.set()
 
         proc = self._process
@@ -611,6 +748,19 @@ class ExtendDisplayManager:
         self._last_error = ""
         self._codec_string = "avc1.42001E"
         self._hub.reset()
+
+        should_collapse = False
+        if collapse_virtual is True:
+            should_collapse = True
+        elif collapse_virtual is None and self._auto_manage_virtual_display:
+            if self.settings.mock:
+                should_collapse = auto_activated
+            else:
+                should_collapse = used_virtual or auto_activated
+
+        if should_collapse:
+            self._virtual_display_auto_activated = False
+            await self._collapse_virtual_display_if_active(reason="副屏会话已停止")
 
     # ---------------------------------------------------------------- ADB 辅助
     async def _setup_adb_reverse(self, serial: str, port: int) -> None:

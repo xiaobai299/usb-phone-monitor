@@ -66,7 +66,7 @@ class AppContext:
             control=control,
             unlock=unlock,
             diagnose=Diagnoser(settings, adb, monitor, scrcpy),
-            display=ExtendDisplayManager(settings, adb),
+            display=ExtendDisplayManager(settings, adb, bus=bus),
         )
 
     async def start(self) -> None:
