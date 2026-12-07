@@ -2,6 +2,7 @@ import type {
   ApiEnvelope,
   DiagnoseResult,
   DeviceInfo,
+  DisplayAutoStartConfig,
   DisplayOverview,
   DisplaySessionStatus,
   HealthInfo,
@@ -123,6 +124,12 @@ export const api = {
 
   screenshotUrl: (serial: string) => `${API_BASE}${devicePath(serial, '/screenshot')}`,
 
+  pauseStreams: (force = false) =>
+    request<{ paused: string[]; count: number }>('/api/streams/pause', {
+      method: 'POST',
+      body: JSON.stringify({ force }),
+    }),
+
   displayMonitors: () => request<DisplayOverview>('/api/display/monitors'),
 
   displayStart: (payload: StartDisplayPayload) =>
@@ -158,6 +165,12 @@ export const api = {
     request<{ autoManageVirtualDisplay: boolean }>('/api/display/auto-manage', {
       method: 'POST',
       body: JSON.stringify({ enabled }),
+    }),
+
+  displayAutoStart: (payload: Partial<DisplayAutoStartConfig>) =>
+    request<DisplayAutoStartConfig>('/api/display/auto-start', {
+      method: 'POST',
+      body: JSON.stringify(payload),
     }),
 
   displayVddConfig: (width: number, height: number, refreshHz: number) =>

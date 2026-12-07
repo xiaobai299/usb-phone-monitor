@@ -16,6 +16,7 @@ import android.view.Window;
 import android.view.WindowInsets;
 import android.view.WindowInsetsController;
 import android.view.WindowManager;
+import android.webkit.JavascriptInterface;
 import android.webkit.WebChromeClient;
 import android.webkit.WebResourceError;
 import android.webkit.WebResourceRequest;
@@ -89,6 +90,7 @@ public class MainActivity extends Activity {
         settings.setCacheMode(WebSettings.LOAD_NO_CACHE);
 
         webView.setWebChromeClient(new WebChromeClient());
+        webView.addJavascriptInterface(new UphoneNativeBridge(), "UphoneNative");
         webView.setWebViewClient(new WebViewClient() {
             @Override
             public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
@@ -367,6 +369,49 @@ public class MainActivity extends Activity {
             }
         } catch (Throwable ignored) {
             // 忽略特殊系统限制
+        }
+    }
+
+    private final class UphoneNativeBridge {
+        @JavascriptInterface
+        public void setBrightness(final float level) {
+            if (!isAllowedLocalUrl(currentUrl)) {
+                return;
+            }
+            runOnUiThread(() -> {
+                try {
+                    Window window = getWindow();
+                    WindowManager.LayoutParams lp = window.getAttributes();
+                    if (level < 0.0f) {
+                        lp.screenBrightness = WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE;
+                    } else {
+                        lp.screenBrightness = Math.max(0.05f, Math.min(1.0f, level));
+                    }
+                    window.setAttributes(lp);
+                } catch (Throwable ignored) {
+                    // 忽略特殊机型窗口属性限制
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public float getBrightness() {
+            if (!isAllowedLocalUrl(currentUrl)) {
+                return -1.0f;
+            }
+            try {
+                return getWindow().getAttributes().screenBrightness;
+            } catch (Throwable ignored) {
+                return -1.0f;
+            }
+        }
+
+        @JavascriptInterface
+        public void exitApp() {
+            if (!isAllowedLocalUrl(currentUrl)) {
+                return;
+            }
+            runOnUiThread(() -> finish());
         }
     }
 

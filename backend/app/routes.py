@@ -75,6 +75,10 @@ class ClipboardBody(BaseModel):
     paste: bool = True
 
 
+class PauseStreamsBody(BaseModel):
+    force: bool = False
+
+
 # ---------------------------------------------------------------------- 健康
 @router.get("/api/system/health")
 async def health(ctx: Ctx) -> dict[str, Any]:
@@ -122,6 +126,13 @@ async def list_devices(ctx: Ctx, scan: bool = False) -> dict[str, Any]:
     if scan:
         await ctx.monitor.sync_devices()
     return ok({"devices": ctx.monitor.device_list()})
+
+
+@router.post("/api/streams/pause")
+async def pause_streams(ctx: Ctx, body: PauseStreamsBody | None = None) -> dict[str, Any]:
+    force = bool(body.force) if body is not None else False
+    paused = await ctx.scrcpy.pause_idle_streams(force=force)
+    return ok({"paused": paused, "count": len(paused)})
 
 
 @router.get("/api/devices/{serial}")

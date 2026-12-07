@@ -123,6 +123,9 @@ export function ExtendDisplayPanel({
   const [autoManageVirtual, setAutoManageVirtual] = useState(
     () => initialPrefs.autoManageVirtual ?? true,
   )
+  const [autoStartEnabled, setAutoStartEnabled] = useState(false)
+  const [autoStartSerial, setAutoStartSerial] = useState('')
+  const [autoStartSynced, setAutoStartSynced] = useState(false)
 
   const [showVddGuide, setShowVddGuide] = useState(false)
   const [vddWidth, setVddWidth] = useState(2560)
@@ -160,6 +163,11 @@ export function ExtendDisplayPanel({
       if (data.session?.active) {
         setTouchEnabled(Boolean(data.session.touchEnabled))
       }
+      if (data.autoStart && !autoStartSynced) {
+        setAutoStartEnabled(Boolean(data.autoStart.enabled))
+        setAutoStartSerial(data.autoStart.serial || '')
+        setAutoStartSynced(true)
+      }
     } catch (err) {
       if (!silent) {
         setFeedback({ ok: false, text: errorMessage(err) })
@@ -167,7 +175,7 @@ export function ExtendDisplayPanel({
     } finally {
       if (!silent) setLoading(false)
     }
-  }, [onSessionActiveChange])
+  }, [onSessionActiveChange, autoStartSynced])
 
   useEffect(() => {
     void loadOverview(false)
@@ -212,6 +220,43 @@ export function ExtendDisplayPanel({
       // 静默忽略启动瞬间的网络抖动
     })
   }, [backendOnline, autoManageVirtual])
+
+  useEffect(() => {
+    if (!backendOnline || !autoStartSynced || !autoStartEnabled) return
+    const boundSerial = selectedSerial || autoStartSerial
+    if (!boundSerial) return
+    if (selectedSerial && selectedSerial !== autoStartSerial) {
+      setAutoStartSerial(selectedSerial)
+    }
+    void api
+      .displayAutoStart({
+        enabled: true,
+        serial: boundSerial,
+        openTablet: autoOpenTablet,
+        fps,
+        maxWidth,
+        bitRate,
+        encoder,
+        captureMode,
+        touchEnabled,
+      })
+      .catch(() => {
+        // 静默忽略瞬时网络抖动
+      })
+  }, [
+    backendOnline,
+    autoStartSynced,
+    autoStartEnabled,
+    selectedSerial,
+    autoStartSerial,
+    autoOpenTablet,
+    fps,
+    maxWidth,
+    bitRate,
+    encoder,
+    captureMode,
+    touchEnabled,
+  ])
 
   const loadVddSnippet = useCallback(async (w: number, h: number, hz: number) => {
     try {
@@ -361,6 +406,46 @@ export function ExtendDisplayPanel({
           : '已关闭自动收起：虚拟副屏将保持你手动设置的展开/收起状态',
       })
     } catch (err) {
+      setFeedback({ ok: false, text: errorMessage(err) })
+    }
+  }
+
+  const handleToggleAutoStart = async (next: boolean) => {
+    const targetSerial = selectedSerial || autoStartSerial
+    if (next && !targetSerial) {
+      setFeedback({
+        ok: false,
+        text: '请先插上并在上方下拉框选中目标 Android 平板，再开启「插线即自动启动副屏」',
+      })
+      return
+    }
+    setAutoStartEnabled(next)
+    if (next && targetSerial) {
+      setAutoStartSerial(targetSerial)
+    }
+    try {
+      const saved = await api.displayAutoStart({
+        enabled: next,
+        serial: targetSerial || '',
+        openTablet: autoOpenTablet,
+        fps,
+        maxWidth,
+        bitRate,
+        encoder,
+        captureMode,
+        touchEnabled,
+      })
+      setAutoStartEnabled(saved.enabled)
+      setAutoStartSerial(saved.serial)
+      setAutoStartSynced(true)
+      setFeedback({
+        ok: true,
+        text: saved.enabled
+          ? `已开启即插即用：下次插上平板 ${saved.serial} 时将自动展开副屏、启动推流并拉起平板全屏`
+          : '已关闭插线自动开启副屏',
+      })
+    } catch (err) {
+      setAutoStartEnabled(!next)
       setFeedback({ ok: false, text: errorMessage(err) })
     }
   }
@@ -914,6 +999,25 @@ export function ExtendDisplayPanel({
                 建议：当前为高分辨率 + {fps} FPS 高刷模式，将码率提高到 20~30 Mbps 可显著减少文字压缩模糊（USB 带宽完全富裕）。
               </p>
             )}
+
+            <label className="flex items-center justify-between rounded-lg border border-white/10 bg-white/[0.02] px-3 py-2.5">
+              <div>
+                <p className="text-xs font-medium text-slate-200">
+                  插上常用平板时自动开启有线副屏（即插即用）
+                </p>
+                <p className="text-[10px] text-slate-500">
+                  {autoStartEnabled && (selectedSerial || autoStartSerial)
+                    ? `已绑定平板 ${selectedSerial || autoStartSerial}：插线自动展开副屏并推流，拔线自动收起回单屏。`
+                    : '记住当前选中的平板与帧率/码率，下次插上 USB 线零点击自动变身副屏。'}
+                </p>
+              </div>
+              <input
+                type="checkbox"
+                className="h-4 w-4 accent-cyan-400"
+                checked={autoStartEnabled}
+                onChange={event => void handleToggleAutoStart(event.target.checked)}
+              />
+            </label>
 
             <label className="flex items-center justify-between rounded-lg border border-white/10 bg-white/[0.02] px-3 py-2.5">
               <div>

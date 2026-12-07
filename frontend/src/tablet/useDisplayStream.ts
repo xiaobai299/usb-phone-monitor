@@ -20,6 +20,7 @@ import { WS_BASE } from '../lib/api'
 import { getEncodedVideoChunkCtor, getVideoDecoderCtor } from '../types/webcodecs'
 import type { WcVideoDecoder, WcVideoFrame } from '../types/webcodecs'
 import type {
+  DesktopShortcutName,
   DisplayInputClientMessage,
   DisplayInputServerMessage,
   DisplayRenderMode,
@@ -232,6 +233,29 @@ export function useDisplayStream(token: string | null): DisplayStreamApi {
         }, wait)
       }
     },
+    [sendRawInput],
+  )
+
+  const sendShortcut = useCallback(
+    (name: DesktopShortcutName): boolean => sendRawInput({ type: 'shortcut', name }),
+    [sendRawInput],
+  )
+
+  const sendText = useCallback(
+    (value: string): boolean => {
+      if (!value) return false
+      return sendRawInput({ type: 'text', value })
+    },
+    [sendRawInput],
+  )
+
+  const setRemoteTouchEnabled = useCallback(
+    (enabled: boolean): boolean => sendRawInput({ type: 'set_touch', enabled }),
+    [sendRawInput],
+  )
+
+  const disconnectSession = useCallback(
+    (): boolean => sendRawInput({ type: 'disconnect_session' }),
     [sendRawInput],
   )
 
@@ -853,5 +877,9 @@ export function useDisplayStream(token: string | null): DisplayStreamApi {
     reconnect,
     sendPointer,
     sendWheel,
+    sendShortcut,
+    sendText,
+    setRemoteTouchEnabled,
+    disconnectSession,
   }
 }

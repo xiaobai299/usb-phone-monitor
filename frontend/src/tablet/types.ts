@@ -70,11 +70,50 @@ export interface DisplayPingMessage {
   ts: number
 }
 
+/** 电脑快捷组合键白名单 */
+export type DesktopShortcutName =
+  | 'desktop'
+  | 'task_view'
+  | 'screenshot'
+  | 'copy'
+  | 'paste'
+  | 'undo'
+  | 'esc'
+  | 'enter'
+  | 'backspace'
+
+/** 客户端 -> 服务端：触发电脑快捷按键 */
+export interface DisplayShortcutMessage {
+  type: 'shortcut'
+  name: DesktopShortcutName
+}
+
+/** 客户端 -> 服务端：向电脑光标处输入中英文文本 */
+export interface DisplayTextMessage {
+  type: 'text'
+  value: string
+}
+
+/** 客户端 -> 服务端：双向同步触控反控开关 */
+export interface DisplaySetTouchMessage {
+  type: 'set_touch'
+  enabled: boolean
+}
+
+/** 客户端 -> 服务端：从平板一键停止副屏会话并收起电脑虚拟副屏 */
+export interface DisplayDisconnectSessionMessage {
+  type: 'disconnect_session'
+}
+
 /** 客户端发送给 /ws/display/input 的消息联合类型 */
 export type DisplayInputClientMessage =
   | DisplayPointerMessage
   | DisplayWheelMessage
   | DisplayPingMessage
+  | DisplayShortcutMessage
+  | DisplayTextMessage
+  | DisplaySetTouchMessage
+  | DisplayDisconnectSessionMessage
 
 /** 服务端 -> 客户端：心跳回执 */
 export interface DisplayPongMessage {
@@ -102,12 +141,18 @@ export interface DisplayErrorMessage {
   message: string
 }
 
+export interface DisplaySessionStoppingMessage {
+  type: 'session_stopping'
+  ok?: boolean
+}
+
 /** 服务端从 /ws/display/input 推送的消息联合类型 */
 export type DisplayInputServerMessage =
   | DisplayPongMessage
   | DisplayAckMessage
   | DisplayStatusMessage
   | DisplayErrorMessage
+  | DisplaySessionStoppingMessage
 
 /** useDisplayStream Hook 返回值契约 */
 export interface DisplayStreamApi {
@@ -131,4 +176,8 @@ export interface DisplayStreamApi {
     button?: PointerButton,
   ) => void
   sendWheel: (x: number, y: number, deltaX: number, deltaY: number) => void
+  sendShortcut: (name: DesktopShortcutName) => boolean
+  sendText: (value: string) => boolean
+  setRemoteTouchEnabled: (enabled: boolean) => boolean
+  disconnectSession: () => boolean
 }

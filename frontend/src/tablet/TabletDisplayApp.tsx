@@ -6,6 +6,7 @@ import type {
 } from 'react'
 import { useDisplayStream } from './useDisplayStream'
 import type {
+  DesktopShortcutName,
   DisplayResolution,
   DisplayStreamStatus,
   FitMode,
@@ -15,8 +16,29 @@ import type {
 
 const LONG_PRESS_MS = 550
 const MOVE_CANCEL_PX = 10
-const TOOLBAR_AUTO_HIDE_MS = 3500
+const TOOLBAR_AUTO_HIDE_MS = 5000
 const WHEEL_SENSITIVITY = 3
+
+interface UphoneNativeBridgeLike {
+  setBrightness?: (level: number) => void
+  getBrightness?: () => number
+  exitApp?: () => void
+}
+
+function getNativeBridge(): UphoneNativeBridgeLike | null {
+  if (typeof window === 'undefined') return null
+  const bridge = (window as unknown as { UphoneNative?: UphoneNativeBridgeLike }).UphoneNative
+  return bridge && typeof bridge === 'object' ? bridge : null
+}
+
+const SHORTCUT_ITEMS: ReadonlyArray<{ name: DesktopShortcutName; label: string; hint: string }> = [
+  { name: 'desktop', label: '显示桌面', hint: 'Win+D' },
+  { name: 'task_view', label: '切换窗口', hint: 'Win+Tab' },
+  { name: 'screenshot', label: '区域截图', hint: 'Win+Shift+S' },
+  { name: 'copy', label: '复制', hint: 'Ctrl+C' },
+  { name: 'paste', label: '粘贴', hint: 'Ctrl+V' },
+  { name: 'undo', label: '撤销', hint: 'Ctrl+Z' },
+]
 
 interface WakeLockSentinelLike {
   readonly released: boolean
@@ -209,6 +231,11 @@ export function TabletDisplayApp() {
   const [fitMode, setFitMode] = useState<FitMode>('contain')
   const [touchMode, setTouchMode] = useState<TouchMode>('control')
   const [toolbarOpen, setToolbarOpen] = useState(false)
+  const [showMiniHud, setShowMiniHud] = useState(false)
+  const [showKeyboardBar, setShowKeyboardBar] = useState(false)
+  const [keyboardText, setKeyboardText] = useState('')
+  const [brightness, setBrightness] = useState<number>(-1)
+  const [confirmDisconnect, setConfirmDisconnect] = useState(false)
   const [isFullscreen, setIsFullscreen] = useState(false)
   const [wakeLockDesired, setWakeLockDesired] = useState(false)
   const [wakeLockActive, setWakeLockActive] = useState(false)
@@ -219,11 +246,16 @@ export function TabletDisplayApp() {
 
   const gestureRef = useRef<GestureState>(createInitialGestureState())
   const toolbarHideTimerRef = useRef<number | undefined>(undefined)
+  const confirmDisconnectTimerRef = useRef<number | undefined>(undefined)
+  const edgeSwipeStartXRef = useRef<number | null>(null)
+  const keyboardInputRef = useRef<HTMLInputElement>(null)
   const toastTimerRef = useRef<number | undefined>(undefined)
   const rippleTimerRef = useRef<number | undefined>(undefined)
   const wakeLockSentinelRef = useRef<WakeLockSentinelLike | null>(null)
 
   const wakeLockSupported = getWakeLockApi() !== null
+  const nativeBridge = getNativeBridge()
+  const hasNativeBrightness = Boolean(nativeBridge?.setBrightness)
 
   const showToast = useCallback((message: string) => {
     setToast(message)
@@ -268,6 +300,7 @@ export function TabletDisplayApp() {
       toolbarHideTimerRef.current = undefined
     }
     setToolbarOpen(false)
+    setConfirmDisconnect(false)
   }, [])
 
   const clearLongPressTimer = useCallback(() => {
@@ -368,6 +401,9 @@ export function TabletDisplayApp() {
       if (toolbarHideTimerRef.current !== undefined) {
         window.clearTimeout(toolbarHideTimerRef.current)
       }
+      if (confirmDisconnectTimerRef.current !== undefined) {
+        window.clearTimeout(confirmDisconnectTimerRef.current)
+      }
       if (toastTimerRef.current !== undefined) {
         window.clearTimeout(toastTimerRef.current)
       }
@@ -433,12 +469,127 @@ export function TabletDisplayApp() {
 
   const toggleTouchMode = useCallback(() => {
     scheduleToolbarAutoHide()
-    setTouchMode(prev => {
-      const next: TouchMode = prev === 'control' ? 'view' : 'control'
-      showToast(next === 'control' ? '已切换为触控操控模式' : '已锁定为仅观看模式')
-      return next
-    })
-  }, [scheduleToolbarAutoHide, showToast])
+    if (!stream.touchEnabled) {
+      // 若电脑端锁定了触控，尝试从平板双向解锁
+      const sent = stream.setRemoteTouchEnabled(true)
+      setTouchMode('control')
+      showToast(sent ? '已恢复触控操控模式（与电脑端同步）' : '已切换为触控操控模式')
+      return
+    }
+    const next: TouchMode = touchMode === 'control' ? 'view' : 'control'
+    setTouchMode(next)
+    stream.setRemoteTouchEnabled(next === 'control')
+    showToast(next === 'control' ? '已切换为触控操控模式' : '已锁定为仅观看防误触模式')
+  }, [scheduleToolbarAutoHide, showToast, stream, touchMode])
+
+  const handleTriggerShortcut = useCallback(
+    (name: DesktopShortcutName, label: string) => {
+      scheduleToolbarAutoHide()
+      const ok = stream.sendShortcut(name)
+      showToast(ok ? `已发送：${label}` : '输入通道未连接，暂无法发送快捷键')
+    },
+    [scheduleToolbarAutoHide, stream, showToast],
+  )
+
+  const handleOpenKeyboard = useCallback(() => {
+    closeToolbar()
+    setShowKeyboardBar(true)
+    window.setTimeout(() => {
+      keyboardInputRef.current?.focus()
+    }, 60)
+  }, [closeToolbar])
+
+  const handleKeyboardSubmit = useCallback(
+    (event: FormEvent<HTMLFormElement>) => {
+      event.preventDefault()
+      const payload = keyboardText
+      if (!payload) return
+      const ok = stream.sendText(payload)
+      if (ok) {
+        setKeyboardText('')
+        showToast('已发送文字到电脑光标位置')
+      } else {
+        showToast('输入通道未连接，发送失败')
+      }
+    },
+    [keyboardText, stream, showToast],
+  )
+
+  const handleBrightnessChange = useCallback(
+    (nextLevel: number) => {
+      scheduleToolbarAutoHide()
+      setBrightness(nextLevel)
+      if (nativeBridge?.setBrightness) {
+        try {
+          nativeBridge.setBrightness(nextLevel)
+        } catch {
+          // 忽略桥接异常
+        }
+      }
+    },
+    [scheduleToolbarAutoHide, nativeBridge],
+  )
+
+  const handleDisconnectAndCollapse = useCallback(() => {
+    scheduleToolbarAutoHide()
+    if (!confirmDisconnect) {
+      setConfirmDisconnect(true)
+      if (confirmDisconnectTimerRef.current !== undefined) {
+        window.clearTimeout(confirmDisconnectTimerRef.current)
+      }
+      confirmDisconnectTimerRef.current = window.setTimeout(() => {
+        confirmDisconnectTimerRef.current = undefined
+        setConfirmDisconnect(false)
+      }, 3200)
+      showToast('再次点击确认断开并收起电脑副屏')
+      return
+    }
+    setConfirmDisconnect(false)
+    resetGesture(true)
+    closeToolbar()
+    setShowKeyboardBar(false)
+    const sent = stream.disconnectSession()
+    showToast(sent ? '已通知电脑断开副屏并切回单屏' : '已断开当前连接')
+    if (nativeBridge?.exitApp) {
+      window.setTimeout(() => {
+        try {
+          nativeBridge.exitApp?.()
+        } catch {
+          // 忽略
+        }
+      }, 360)
+    }
+  }, [
+    scheduleToolbarAutoHide,
+    confirmDisconnect,
+    resetGesture,
+    closeToolbar,
+    stream,
+    showToast,
+    nativeBridge,
+  ])
+
+  const handleEdgePointerDown = useCallback((event: ReactPointerEvent<HTMLButtonElement>) => {
+    event.stopPropagation()
+    edgeSwipeStartXRef.current = event.clientX
+  }, [])
+
+  const handleEdgePointerMove = useCallback(
+    (event: ReactPointerEvent<HTMLButtonElement>) => {
+      event.stopPropagation()
+      if (edgeSwipeStartXRef.current === null) return
+      if (edgeSwipeStartXRef.current - event.clientX >= 22) {
+        edgeSwipeStartXRef.current = null
+        openToolbar()
+      }
+    },
+    [openToolbar],
+  )
+
+  const handleEdgePointerEnd = useCallback((event: ReactPointerEvent<HTMLButtonElement>) => {
+    event.stopPropagation()
+    edgeSwipeStartXRef.current = null
+  }, [])
 
   const toggleFitMode = useCallback(() => {
     scheduleToolbarAutoHide()
@@ -760,6 +911,10 @@ export function TabletDisplayApp() {
         ? 'JPEG'
         : '等待画面'
 
+  const browserDimOpacity =
+    !hasNativeBrightness && brightness >= 0 ? Math.min(0.75, Math.max(0, 1 - brightness)) : 0
+  const effectiveTouchActive = touchMode === 'control' && stream.touchEnabled
+
   return (
     <div
       className="fixed inset-0 h-[100dvh] w-[100dvw] overflow-hidden bg-black select-none touch-none"
@@ -779,6 +934,30 @@ export function TabletDisplayApp() {
         } ${canControl ? 'cursor-crosshair' : 'cursor-default'}`}
       />
 
+      {/* 浏览器模式下护眼调暗遮罩（原生 App 内使用硬件窗口亮度，不启用此层） */}
+      {browserDimOpacity > 0.01 && (
+        <div
+          className="pointer-events-none fixed inset-0 z-10 bg-black transition-opacity duration-150"
+          style={{ opacity: browserDimOpacity }}
+        />
+      )}
+
+      {/* 可选左上角极简实时状态浮标 */}
+      {!needsAuthScreen && showMiniHud && (
+        <div className="pointer-events-none fixed left-3 top-3 z-20 flex items-center gap-1.5 rounded-full border border-white/10 bg-[#070d17]/75 px-2.5 py-1 text-[10px] font-medium text-slate-200 backdrop-blur-md">
+          <span className={`h-1.5 w-1.5 rounded-full ${dotClass}`} />
+          <span className="tabular-nums text-cyan-300">{stream.fps} FPS</span>
+          <span className="text-white/20">·</span>
+          <span className="tabular-nums text-slate-300">{latencyLabel}</span>
+          {!effectiveTouchActive && (
+            <>
+              <span className="text-white/20">·</span>
+              <span className="text-amber-300">锁触控</span>
+            </>
+          )}
+        </div>
+      )}
+
       {/* 长按右键视觉反馈涟漪 */}
       {ripple && (
         <div
@@ -793,165 +972,273 @@ export function TabletDisplayApp() {
         </div>
       )}
 
-      {/* 顶部居中极细微呼出把手（未展开工具条且不在鉴权页时显示） */}
+      {/* 右侧居中隐藏呼出把手（轻点或向左轻划展开快捷工具条，低透明度不遮挡画面） */}
       {!needsAuthScreen && !toolbarOpen && (
         <button
           type="button"
-          aria-label="展开副屏控制条"
-          onPointerDown={e => e.stopPropagation()}
+          aria-label="展开侧边快捷工具条"
+          onPointerDown={handleEdgePointerDown}
+          onPointerMove={handleEdgePointerMove}
+          onPointerUp={handleEdgePointerEnd}
+          onPointerCancel={handleEdgePointerEnd}
           onClick={openToolbar}
-          className="fixed left-1/2 top-0 z-30 flex -translate-x-1/2 items-center gap-1.5 rounded-b-xl px-5 pb-2.5 pt-1.5 opacity-60 transition hover:opacity-100 active:opacity-100"
+          className="fixed right-0 top-1/2 z-30 flex h-24 w-6 -translate-y-1/2 flex-col items-center justify-center gap-1.5 rounded-l-2xl bg-black/20 pl-1.5 pr-1 opacity-35 transition hover:bg-black/45 hover:opacity-95 active:opacity-100"
         >
           <span className={`h-1.5 w-1.5 rounded-full ${dotClass}`} />
-          <span className="h-1 w-11 rounded-full bg-white/55 shadow-sm" />
+          <span className="h-10 w-1 rounded-full bg-white/75 shadow-sm" />
         </button>
       )}
 
-      {/* 自动隐藏悬浮控制条（3.5 秒无操作自动收起） */}
+      {/* 右侧玻璃拟态隐藏式悬浮快捷工具条 */}
       {!needsAuthScreen && toolbarOpen && (
-        <div
+        <aside
+          aria-label="副屏侧边快捷工具条"
           onPointerDown={e => {
             e.stopPropagation()
             scheduleToolbarAutoHide()
           }}
           onClick={scheduleToolbarAutoHide}
-          className="fixed left-1/2 top-3 z-40 flex max-w-[calc(100dvw-1.5rem)] -translate-x-1/2 flex-wrap items-center justify-center gap-1.5 rounded-2xl border border-white/15 bg-[#070d17]/90 px-3 py-2 text-xs text-slate-200 shadow-2xl shadow-black/70 backdrop-blur-md"
+          className="fixed right-3 top-1/2 z-40 flex max-h-[calc(100dvh-1.5rem)] w-[272px] -translate-y-1/2 flex-col gap-2.5 overflow-y-auto rounded-2xl border border-white/15 bg-[#070d17]/92 p-3 text-xs text-slate-200 shadow-2xl shadow-black/75 backdrop-blur-xl"
         >
-          {/* 实时状态与遥测信息 */}
-          <div className="flex items-center gap-2 rounded-xl bg-white/[0.04] px-2.5 py-1">
-            <span className={`h-2 w-2 shrink-0 rounded-full ${dotClass}`} />
-            <span className="font-medium text-slate-100">{statusLabel}</span>
-            <span className="text-white/20">|</span>
-            <span className="tabular-nums text-cyan-300">{stream.fps} FPS</span>
-            <span className="text-white/20">·</span>
-            <span className="tabular-nums text-slate-300">{resolutionLabel}</span>
-            <span className="text-white/20">·</span>
-            <span className="tabular-nums text-slate-300">{latencyLabel}</span>
-            <span className="hidden rounded bg-white/10 px-1.5 py-0.5 text-[10px] font-medium text-slate-300 sm:inline">
-              {renderBadge}
-            </span>
+          {/* 顶部状态与收起 */}
+          <div className="flex items-center justify-between gap-2 border-b border-white/10 pb-2">
+            <div className="min-w-0">
+              <div className="flex items-center gap-1.5">
+                <span className={`h-2 w-2 shrink-0 rounded-full ${dotClass}`} />
+                <span className="font-semibold text-slate-100">{statusLabel}</span>
+                <span className="rounded bg-white/10 px-1.5 py-0.5 text-[10px] text-cyan-200">
+                  {renderBadge}
+                </span>
+              </div>
+              <p className="mt-0.5 font-mono text-[10px] text-slate-400 tabular-nums">
+                {stream.fps} FPS · {resolutionLabel} · {latencyLabel}
+              </p>
+            </div>
+            <button
+              type="button"
+              aria-label="收起侧边工具条"
+              onClick={closeToolbar}
+              className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border border-white/10 bg-white/[0.04] text-slate-300 transition hover:border-white/25 hover:text-white"
+            >
+              <svg className="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                <path strokeLinecap="round" strokeLinejoin="round" d="M9 6l6 6-6 6" />
+              </svg>
+            </button>
           </div>
 
-          {/* 全屏与防息屏（仅浏览器模式显示；原生全屏 App 已系统级锁定沉浸与常亮） */}
-          {!isNativeAppShell() && (
-            <>
-              <button
-                type="button"
-                onClick={() => void toggleFullscreen()}
-                className={`inline-flex items-center gap-1.5 rounded-xl border px-2.5 py-1.5 font-medium transition ${
-                  isFullscreen
-                    ? 'border-cyan-400/50 bg-cyan-400/15 text-cyan-100'
-                    : 'border-white/10 bg-white/[0.04] text-slate-200 hover:border-cyan-400/40 hover:bg-cyan-400/10'
-                }`}
-              >
-                <svg className="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                  {isFullscreen ? (
-                    <path strokeLinecap="round" strokeLinejoin="round" d="M9 9H5V5m10 4h4V5M9 15H5v4m10-4h4v4" />
-                  ) : (
-                    <path strokeLinecap="round" strokeLinejoin="round" d="M4 9V4h5m11 5V4h-5M4 15v5h5m11-5v5h-5" />
-                  )}
-                </svg>
-                <span>{isFullscreen ? '退出全屏' : '全屏'}</span>
-              </button>
+          {/* 核心快捷操作：触控锁 + 软键盘 + 悬浮角标 + 画面比例 */}
+          <div className="grid grid-cols-2 gap-1.5">
+            <button
+              type="button"
+              onClick={toggleTouchMode}
+              className={`flex items-center justify-center gap-1.5 rounded-xl border px-2.5 py-2 font-medium transition ${
+                effectiveTouchActive
+                  ? 'border-cyan-400/50 bg-cyan-400/15 text-cyan-100'
+                  : 'border-amber-400/45 bg-amber-400/15 text-amber-100'
+              }`}
+            >
+              <svg className="h-3.5 w-3.5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                <path strokeLinecap="round" strokeLinejoin="round" d="M8 13V5a2 2 0 114 0v5m0 0a2 2 0 114 0v1m0-1a2 2 0 114 0v4a7 7 0 01-7 7h-1a6 6 0 01-5.2-3l-2.3-4a1.8 1.8 0 012.7-2.2L8 13z" />
+              </svg>
+              <span>{effectiveTouchActive ? '触控已开' : '已锁防误触'}</span>
+            </button>
 
-              <button
-                type="button"
-                onClick={() => void toggleWakeLock()}
-                title={wakeLockSupported ? '保持屏幕常亮' : '当前浏览器不支持 WakeLock'}
-                className={`inline-flex items-center gap-1.5 rounded-xl border px-2.5 py-1.5 font-medium transition ${
-                  wakeLockActive
-                    ? 'border-emerald-400/50 bg-emerald-400/15 text-emerald-100'
-                    : wakeLockSupported
-                      ? 'border-white/10 bg-white/[0.04] text-slate-200 hover:border-cyan-400/40 hover:bg-cyan-400/10'
-                      : 'border-white/5 bg-white/[0.02] text-slate-500'
-                }`}
-              >
-                <svg className="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                  <circle cx="12" cy="12" r="4" />
-                  <path strokeLinecap="round" d="M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32l1.41 1.41M2 12h2m16 0h2M4.93 19.07l1.41-1.41m11.32-11.32l1.41-1.41" />
-                </svg>
-                <span>{wakeLockActive ? '已常亮' : '防息屏'}</span>
-              </button>
-            </>
-          )}
+            <button
+              type="button"
+              onClick={handleOpenKeyboard}
+              className="flex items-center justify-center gap-1.5 rounded-xl border border-white/10 bg-white/[0.05] px-2.5 py-2 font-medium text-slate-100 transition hover:border-cyan-400/45 hover:bg-cyan-400/10"
+            >
+              <svg className="h-3.5 w-3.5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                <rect x="2.5" y="5.5" width="19" height="13" rx="2" />
+                <path strokeLinecap="round" d="M6.5 9.5h.01M10 9.5h.01M13.5 9.5h.01M17 9.5h.01M7 14.5h10" />
+              </svg>
+              <span>软键盘打字</span>
+            </button>
 
-          {/* 触控模式切换 */}
+            <button
+              type="button"
+              onClick={toggleFitMode}
+              className="flex items-center justify-center gap-1.5 rounded-xl border border-white/10 bg-white/[0.04] px-2.5 py-2 font-medium text-slate-200 transition hover:border-cyan-400/40"
+            >
+              <span>{fitMode === 'contain' ? '等比完整' : '铺满屏幕'}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                scheduleToolbarAutoHide()
+                setShowMiniHud(prev => !prev)
+              }}
+              className={`flex items-center justify-center gap-1.5 rounded-xl border px-2.5 py-2 font-medium transition ${
+                showMiniHud
+                  ? 'border-emerald-400/45 bg-emerald-400/15 text-emerald-100'
+                  : 'border-white/10 bg-white/[0.04] text-slate-300 hover:border-cyan-400/40'
+              }`}
+            >
+              <span>{showMiniHud ? '角标：开' : 'FPS 角标'}</span>
+            </button>
+          </div>
+
+          {/* 电脑常用快捷键 */}
+          <div className="space-y-1.5 rounded-xl border border-white/10 bg-white/[0.03] p-2">
+            <div className="flex items-center justify-between text-[10px] text-slate-400">
+              <span>电脑快捷指令</span>
+              <span className="font-mono">SendInput</span>
+            </div>
+            <div className="grid grid-cols-3 gap-1.5">
+              {SHORTCUT_ITEMS.map(item => (
+                <button
+                  key={item.name}
+                  type="button"
+                  onClick={() => handleTriggerShortcut(item.name, item.label)}
+                  className="flex flex-col items-center rounded-lg border border-white/10 bg-white/[0.04] px-1.5 py-1.5 text-center transition hover:border-cyan-400/45 hover:bg-cyan-400/10 active:scale-95"
+                >
+                  <span className="text-[11px] font-medium text-slate-100">{item.label}</span>
+                  <span className="font-mono text-[9px] text-slate-500">{item.hint}</span>
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {/* 平板屏幕亮度调节 */}
+          <div className="space-y-1.5 rounded-xl border border-white/10 bg-white/[0.03] p-2.5">
+            <div className="flex items-center justify-between text-[10px]">
+              <span className="text-slate-300">
+                {hasNativeBrightness ? '平板屏幕亮度' : '画面护眼亮度'}
+              </span>
+              <div className="flex items-center gap-1.5">
+                <span className="font-mono text-cyan-300">
+                  {brightness < 0 ? '自动' : `${Math.round(brightness * 100)}%`}
+                </span>
+                {brightness >= 0 && (
+                  <button
+                    type="button"
+                    onClick={() => handleBrightnessChange(-1)}
+                    className="rounded border border-white/15 px-1.5 py-0.5 text-[9px] text-slate-300 hover:border-cyan-400/40"
+                  >
+                    恢复自动
+                  </button>
+                )}
+              </div>
+            </div>
+            <input
+              type="range"
+              min={0.15}
+              max={1}
+              step={0.05}
+              value={brightness < 0 ? 1 : brightness}
+              onChange={event => handleBrightnessChange(Number(event.target.value))}
+              className="w-full accent-cyan-400"
+            />
+          </div>
+
+          {/* 浏览器专属全屏/常亮 + 重连与令牌 */}
+          <div className="flex flex-wrap gap-1.5">
+            {!isNativeAppShell() && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => void toggleFullscreen()}
+                  className="flex-1 rounded-xl border border-white/10 bg-white/[0.04] px-2 py-1.5 text-[11px] text-slate-200 hover:border-cyan-400/40"
+                >
+                  {isFullscreen ? '退全屏' : '全屏'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void toggleWakeLock()}
+                  title={wakeLockSupported ? '保持屏幕常亮' : '当前浏览器不支持 WakeLock'}
+                  className={`flex-1 rounded-xl border px-2 py-1.5 text-[11px] ${
+                    wakeLockActive
+                      ? 'border-emerald-400/45 bg-emerald-400/15 text-emerald-100'
+                      : 'border-white/10 bg-white/[0.04] text-slate-200'
+                  }`}
+                >
+                  {wakeLockActive ? '已常亮' : '防息屏'}
+                </button>
+              </>
+            )}
+            <button
+              type="button"
+              onClick={handleReconnect}
+              className="flex-1 rounded-xl border border-white/10 bg-white/[0.04] px-2 py-1.5 text-[11px] text-slate-200 hover:border-cyan-400/40"
+            >
+              重连
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                closeToolbar()
+                setTokenInput(token)
+                setShowTokenModal(true)
+              }}
+              className="rounded-xl border border-white/10 bg-white/[0.04] px-2.5 py-1.5 text-[11px] text-slate-300 hover:border-white/25"
+            >
+              令牌
+            </button>
+          </div>
+
+          {/* 一键断开并收起电脑虚拟副屏 */}
           <button
             type="button"
-            onClick={toggleTouchMode}
-            className={`inline-flex items-center gap-1.5 rounded-xl border px-2.5 py-1.5 font-medium transition ${
-              !stream.touchEnabled
-                ? 'border-amber-400/40 bg-amber-400/10 text-amber-200'
-                : touchMode === 'control'
-                  ? 'border-cyan-400/50 bg-cyan-400/15 text-cyan-100'
-                  : 'border-white/10 bg-white/[0.04] text-slate-300 hover:border-cyan-400/40'
+            onClick={handleDisconnectAndCollapse}
+            className={`w-full rounded-xl border px-3 py-2 text-xs font-semibold transition ${
+              confirmDisconnect
+                ? 'border-rose-400 bg-rose-500/30 text-rose-50 shadow-lg shadow-rose-950/40'
+                : 'border-rose-400/35 bg-rose-500/15 text-rose-200 hover:border-rose-400/60 hover:bg-rose-500/25'
             }`}
           >
-            <svg className="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-              <path strokeLinecap="round" strokeLinejoin="round" d="M8 13V5a2 2 0 114 0v5m0 0a2 2 0 114 0v1m0-1a2 2 0 114 0v4a7 7 0 01-7 7h-1a6 6 0 01-5.2-3l-2.3-4a1.8 1.8 0 012.7-2.2L8 13z" />
-            </svg>
-            <span>
-              {!stream.touchEnabled
-                ? '电脑端已锁触控'
-                : touchMode === 'control'
-                  ? '触控操控'
-                  : '仅观看'}
-            </span>
+            {confirmDisconnect ? '再次点击确认：停止并收起电脑副屏' : '断开并收起电脑副屏'}
           </button>
+        </aside>
+      )}
 
-          {/* 画面比例切换 */}
-          <button
-            type="button"
-            onClick={toggleFitMode}
-            className="inline-flex items-center gap-1.5 rounded-xl border border-white/10 bg-white/[0.04] px-2.5 py-1.5 font-medium text-slate-200 transition hover:border-cyan-400/40 hover:bg-cyan-400/10"
-          >
-            <svg className="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-              <rect x="3" y="5" width="18" height="14" rx="2" />
-              {fitMode === 'cover' ? (
-                <path strokeLinecap="round" d="M7 9l-2 3 2 3m10-6l2 3-2 3" />
-              ) : (
-                <rect x="7" y="8" width="10" height="8" rx="1" />
-              )}
-            </svg>
-            <span>{fitMode === 'contain' ? '等比完整' : '铺满屏幕'}</span>
-          </button>
-
-          {/* 重连按钮 */}
-          <button
-            type="button"
-            onClick={handleReconnect}
-            className="inline-flex items-center gap-1.5 rounded-xl border border-white/10 bg-white/[0.04] px-2.5 py-1.5 font-medium text-slate-200 transition hover:border-cyan-400/40 hover:bg-cyan-400/10"
-          >
-            <svg className="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-              <path strokeLinecap="round" strokeLinejoin="round" d="M21 12a9 9 0 11-2.64-6.36M21 3v6h-6" />
-            </svg>
-            <span>重连</span>
-          </button>
-
-          {/* 更换令牌 */}
-          <button
-            type="button"
-            onClick={() => {
-              closeToolbar()
-              setTokenInput(token)
-              setShowTokenModal(true)
-            }}
-            className="inline-flex items-center rounded-xl border border-white/10 bg-white/[0.04] px-2.5 py-1.5 font-medium text-slate-300 transition hover:border-white/25 hover:text-white"
-          >
-            令牌
-          </button>
-
-          {/* 收起按钮 */}
-          <button
-            type="button"
-            aria-label="收起控制条"
-            onClick={closeToolbar}
-            className="inline-flex items-center justify-center rounded-xl border border-white/10 bg-white/[0.04] p-1.5 text-slate-400 transition hover:border-white/25 hover:text-white"
-          >
-            <svg className="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-              <path strokeLinecap="round" strokeLinejoin="round" d="M18 15l-6-6-6 6" />
-            </svg>
-          </button>
+      {/* 底部悬浮软键盘输入条（将平板系统输入法文字实时发往电脑光标处） */}
+      {!needsAuthScreen && showKeyboardBar && (
+        <div
+          onPointerDown={e => e.stopPropagation()}
+          className="fixed bottom-3 left-1/2 z-40 w-[min(640px,calc(100dvw-1.5rem))] -translate-x-1/2 rounded-2xl border border-cyan-400/30 bg-[#070d17]/95 p-2.5 shadow-2xl shadow-black/80 backdrop-blur-xl"
+        >
+          <form onSubmit={handleKeyboardSubmit} className="flex items-center gap-2">
+            <input
+              ref={keyboardInputRef}
+              type="text"
+              value={keyboardText}
+              onChange={event => setKeyboardText(event.target.value)}
+              placeholder="在此用平板输入法打字，点发送直接输入到电脑光标处…"
+              className="field min-w-0 flex-1 select-text py-2 text-xs"
+            />
+            <button type="submit" className="btn-primary shrink-0 px-3.5 py-2 text-xs">
+              发送
+            </button>
+            <button
+              type="button"
+              onClick={() => handleTriggerShortcut('enter', '回车')}
+              className="btn shrink-0 px-2.5 py-2 text-[11px]"
+            >
+              回车
+            </button>
+            <button
+              type="button"
+              onClick={() => handleTriggerShortcut('backspace', '退格')}
+              className="btn shrink-0 px-2.5 py-2 text-[11px]"
+            >
+              退格
+            </button>
+            <button
+              type="button"
+              onClick={() => handleTriggerShortcut('esc', 'Esc')}
+              className="btn shrink-0 px-2.5 py-2 text-[11px]"
+            >
+              Esc
+            </button>
+            <button
+              type="button"
+              onClick={() => setShowKeyboardBar(false)}
+              className="btn shrink-0 px-2.5 py-2 text-[11px] text-slate-400"
+            >
+              关闭
+            </button>
+          </form>
         </div>
       )}
 

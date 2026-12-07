@@ -50,6 +50,23 @@ MOUSEEVENTF_HWHEEL: Final = 0x1000
 MOUSEEVENTF_ABSOLUTE: Final = 0x8000
 MOUSEEVENTF_VIRTUALDESK: Final = 0x4000
 
+KEYEVENTF_KEYUP: Final = 0x0002
+KEYEVENTF_UNICODE: Final = 0x0004
+
+#: 允许平板侧边工具条触发的电脑快捷组合键白名单（虚拟键码）
+DESKTOP_SHORTCUTS: Final[dict[str, tuple[int, ...]]] = {
+    "desktop": (0x5B, 0x44),        # Win + D（显示/还原桌面）
+    "task_view": (0x5B, 0x09),      # Win + Tab（任务视图）
+    "screenshot": (0x5B, 0x10, 0x53),  # Win + Shift + S（系统区域截图）
+    "copy": (0x11, 0x43),           # Ctrl + C
+    "paste": (0x11, 0x56),          # Ctrl + V
+    "undo": (0x11, 0x5A),           # Ctrl + Z
+    "esc": (0x1B,),                 # Esc
+    "enter": (0x0D,),               # Enter
+    "backspace": (0x08,),           # Backspace
+}
+MAX_TEXT_LENGTH: Final = 512
+
 #: 虚拟桌面度量（``GetSystemMetrics`` 索引）
 SM_XVIRTUALSCREEN: Final = 76
 SM_YVIRTUALSCREEN: Final = 77
@@ -304,13 +321,21 @@ class DesktopInputInjector:
 
         for record in records:
             packet = INPUT()
-            packet.type = INPUT_MOUSE
-            packet.u.mi.dx = int(record["absX"])
-            packet.u.mi.dy = int(record["absY"])
-            packet.u.mi.mouseData = int(record["mouseData"]) & 0xFFFFFFFF
-            packet.u.mi.dwFlags = int(record["flags"]) & 0xFFFFFFFF
-            packet.u.mi.time = 0
-            packet.u.mi.dwExtraInfo = 0
+            if record.get("inputKind") == "keyboard":
+                packet.type = INPUT_KEYBOARD
+                packet.u.ki.wVk = int(record.get("wVk", 0)) & 0xFFFF
+                packet.u.ki.wScan = int(record.get("wScan", 0)) & 0xFFFF
+                packet.u.ki.dwFlags = int(record.get("flags", 0)) & 0xFFFFFFFF
+                packet.u.ki.time = 0
+                packet.u.ki.dwExtraInfo = 0
+            else:
+                packet.type = INPUT_MOUSE
+                packet.u.mi.dx = int(record["absX"])
+                packet.u.mi.dy = int(record["absY"])
+                packet.u.mi.mouseData = int(record["mouseData"]) & 0xFFFFFFFF
+                packet.u.mi.dwFlags = int(record["flags"]) & 0xFFFFFFFF
+                packet.u.mi.time = 0
+                packet.u.mi.dwExtraInfo = 0
             sent = self._user32.SendInput(1, ctypes.byref(packet), ctypes.sizeof(INPUT))
             if not sent:
                 raise ApiError(
@@ -361,6 +386,60 @@ class DesktopInputInjector:
             raise ApiError(ErrorCode.BAD_REQUEST, "输入事件必须是 JSON 对象")
 
         event_type = event.get("type")
+        if event_type == "shortcut":
+            name = str(event.get("name") or "").strip().lower()
+            vks = DESKTOP_SHORTCUTS.get(name)
+            if vks is None:
+                raise ApiError(ErrorCode.BAD_REQUEST, f"不支持的快捷操作：{name!r}")
+            records: list[dict[str, Any]] = [
+                {"type": "shortcut", "name": name, "inputKind": "keyboard", "wVk": vk, "wScan": 0, "flags": 0}
+                for vk in vks
+            ] + [
+                {
+                    "type": "shortcut",
+                    "name": name,
+                    "inputKind": "keyboard",
+                    "wVk": vk,
+                    "wScan": 0,
+                    "flags": KEYEVENTF_KEYUP,
+                }
+                for vk in reversed(vks)
+            ]
+            self._dispatch(records)
+            return {"ok": True, "type": "shortcut", "name": name, "dryRun": self.dry_run}
+
+        if event_type == "text":
+            raw_text = event.get("value")
+            if not isinstance(raw_text, str) or not raw_text:
+                raise ApiError(ErrorCode.BAD_REQUEST, "文本内容不能为空")
+            if len(raw_text) > MAX_TEXT_LENGTH:
+                raise ApiError(ErrorCode.BAD_REQUEST, f"单次发送文本长度不能超过 {MAX_TEXT_LENGTH} 个字符")
+            records = []
+            # 使用 UTF-16LE code units 发送 KEYEVENTF_UNICODE，兼容中文、标点与常用表情
+            encoded = raw_text.replace("\r\n", "\n").encode("utf-16-le")
+            for idx in range(0, len(encoded), 2):
+                unit = encoded[idx] | (encoded[idx + 1] << 8)
+                if unit == 0x000A:  # '\n' -> Enter
+                    records.append({"type": "text", "inputKind": "keyboard", "wVk": 0x0D, "wScan": 0, "flags": 0})
+                    records.append(
+                        {"type": "text", "inputKind": "keyboard", "wVk": 0x0D, "wScan": 0, "flags": KEYEVENTF_KEYUP}
+                    )
+                else:
+                    records.append(
+                        {"type": "text", "inputKind": "keyboard", "wVk": 0, "wScan": unit, "flags": KEYEVENTF_UNICODE}
+                    )
+                    records.append(
+                        {
+                            "type": "text",
+                            "inputKind": "keyboard",
+                            "wVk": 0,
+                            "wScan": unit,
+                            "flags": KEYEVENTF_UNICODE | KEYEVENTF_KEYUP,
+                        }
+                    )
+            self._dispatch(records)
+            return {"ok": True, "type": "text", "length": len(raw_text), "dryRun": self.dry_run}
+
         if event_type not in ("pointer", "wheel"):
             raise ApiError(ErrorCode.BAD_REQUEST, f"不支持的事件类型：{event_type!r}")
 
@@ -475,6 +554,9 @@ __all__ = [
     "MOUSEEVENTF_MIDDLEUP",
     "POINTER_ACTIONS",
     "POINTER_BUTTONS",
+    "DESKTOP_SHORTCUTS",
+    "KEYEVENTF_KEYUP",
+    "KEYEVENTF_UNICODE",
     "map_norm_to_monitor_px",
     "px_to_virtual_desktop_abs",
 ]

@@ -513,3 +513,35 @@ def test_injector_works_with_real_enumerated_monitor() -> None:
             assert result["ok"] is True
             assert monitor.x <= result["px"] <= monitor.x + monitor.width - 1
             assert monitor.y <= result["py"] <= monitor.y + monitor.height - 1
+
+
+def test_injector_shortcuts_and_unicode_text() -> None:
+    from app.display_input import DESKTOP_SHORTCUTS, KEYEVENTF_KEYUP, KEYEVENTF_UNICODE
+
+    injector = DesktopInputInjector(dry_run=True)
+
+    # Win+D 快捷键：先顺序按下，再逆序抬起
+    res = injector.inject_event(PRIMARY, {"type": "shortcut", "name": "desktop"})
+    assert res == {"ok": True, "type": "shortcut", "name": "desktop", "dryRun": True}
+    assert len(injector.recorded_events) == len(DESKTOP_SHORTCUTS["desktop"]) * 2
+    assert injector.recorded_events[0]["wVk"] == 0x5B
+    assert injector.recorded_events[0]["flags"] == 0
+    assert injector.recorded_events[-1]["wVk"] == 0x5B
+    assert injector.recorded_events[-1]["flags"] == KEYEVENTF_KEYUP
+
+    # 非白名单快捷键拒绝
+    with pytest.raises(ApiError) as excinfo:
+        injector.inject_event(PRIMARY, {"type": "shortcut", "name": "format_c"})
+    assert excinfo.value.code == ErrorCode.BAD_REQUEST
+
+    # 中英文 + 换行 Unicode 文本输入
+    injector.recorded_events.clear()
+    res_txt = injector.inject_event(PRIMARY, {"type": "text", "value": "你好A\n"})
+    assert res_txt == {"ok": True, "type": "text", "length": 4, "dryRun": True}
+    assert len(injector.recorded_events) == 8
+    assert injector.recorded_events[0]["wScan"] == ord("你")
+    assert injector.recorded_events[0]["flags"] == KEYEVENTF_UNICODE
+    assert injector.recorded_events[-2]["wVk"] == 0x0D  # '\n' -> Enter
+
+    with pytest.raises(ApiError):
+        injector.inject_event(PRIMARY, {"type": "text", "value": ""})

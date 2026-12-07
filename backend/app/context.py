@@ -66,7 +66,13 @@ class AppContext:
             control=control,
             unlock=unlock,
             diagnose=Diagnoser(settings, adb, monitor, scrcpy),
-            display=ExtendDisplayManager(settings, adb, bus=bus),
+            display=ExtendDisplayManager(
+                settings,
+                adb,
+                bus=bus,
+                monitor=monitor,
+                on_before_start=lambda: scrcpy.pause_idle_streams(force=False),
+            ),
         )
 
     async def start(self) -> None:

@@ -8,6 +8,7 @@ REST（统一 ``{code,data,message}``）：
 - ``POST /api/display/touch``
 - ``POST /api/display/virtual-display``
 - ``POST /api/display/auto-manage``
+- ``POST /api/display/auto-start``
 - ``GET  /api/display/vdd-config``
 
 WebSocket：
@@ -77,6 +78,18 @@ class AutoManageBody(BaseModel):
     enabled: bool
 
 
+class AutoStartBody(BaseModel):
+    enabled: bool | None = None
+    serial: str | None = None
+    openTablet: bool | None = None
+    fps: int | None = Field(default=None, ge=15, le=240)
+    maxWidth: int | None = Field(default=None, ge=0, le=7680)
+    bitRate: int | None = Field(default=None, ge=1_000_000, le=50_000_000)
+    encoder: str | None = None
+    captureMode: str | None = None
+    touchEnabled: bool | None = None
+
+
 @display_router.get("/api/display/monitors")
 async def display_monitors(ctx: Ctx) -> dict[str, Any]:
     return ok(await ctx.display.overview())
@@ -123,6 +136,23 @@ async def display_virtual_toggle(body: VirtualDisplayToggleBody, ctx: Ctx) -> di
 @display_router.post("/api/display/auto-manage")
 async def display_auto_manage(body: AutoManageBody, ctx: Ctx) -> dict[str, Any]:
     return ok(ctx.display.set_auto_manage_virtual_display(body.enabled))
+
+
+@display_router.post("/api/display/auto-start")
+async def display_auto_start(body: AutoStartBody, ctx: Ctx) -> dict[str, Any]:
+    return ok(
+        ctx.display.update_auto_start_config(
+            enabled=body.enabled,
+            serial=body.serial,
+            open_tablet=body.openTablet,
+            fps=body.fps,
+            max_width=body.maxWidth,
+            bit_rate=body.bitRate,
+            encoder=body.encoder,
+            capture_mode=body.captureMode,
+            touch_enabled=body.touchEnabled,
+        )
+    )
 
 
 @display_router.get("/api/display/vdd-config")
@@ -220,6 +250,21 @@ async def ws_display_input(websocket: WebSocket, token: str | None = Query(None)
             if msg_type == "ping":
                 await websocket.send_json({"type": "pong", "ts": message.get("ts")})
                 continue
+            if msg_type == "set_touch":
+                updated = ctx.display.set_touch_enabled(bool(message.get("enabled", True)))
+                cur_mon = updated.get("monitor") or {}
+                await websocket.send_json(
+                    {
+                        "type": "status",
+                        "touchEnabled": bool(updated.get("touchEnabled", True)),
+                        "monitorId": str(cur_mon.get("id") or ""),
+                    }
+                )
+                continue
+            if msg_type == "disconnect_session":
+                await websocket.send_json({"type": "session_stopping", "ok": True})
+                asyncio.create_task(ctx.display.stop_session(), name="display-stop-from-tablet")
+                break
             try:
                 res = ctx.display.handle_input(message)
                 await websocket.send_json({"type": "ack", "ok": bool(res.get("ok")), "data": res})

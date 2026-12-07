@@ -524,7 +524,9 @@ def test_manager_mock_lifecycle_token_touch_and_stream(monkeypatch: pytest.Monke
     asyncio.run(_run())
 
 
-def test_manager_real_mode_adb_reverse_and_ddagrab_fallback(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_manager_real_mode_adb_reverse_and_ddagrab_fallback(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     stub_monitor = StubMonitor()
     fake_adb = FakeAdb()
     launched_cmds: list[list[str]] = []
@@ -595,7 +597,13 @@ def test_manager_real_mode_adb_reverse_and_ddagrab_fallback(monkeypatch: pytest.
     monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_subprocess_exec)
 
     settings = Settings(mock=False)
-    mgr = ExtendDisplayManager(settings, fake_adb, injector=StubInjector(), ffmpeg_path="C:/fake/ffmpeg.exe")
+    mgr = ExtendDisplayManager(
+        settings,
+        fake_adb,
+        injector=StubInjector(),
+        ffmpeg_path="C:/fake/ffmpeg.exe",
+        prefs_path=tmp_path / "prefs.json",
+    )
     mgr._ffmpeg_path = "C:/fake/ffmpeg.exe"
 
     async def _run() -> None:
@@ -700,7 +708,12 @@ def test_manager_open_on_tablet_real_adb_command(tmp_path: Path, monkeypatch: py
     monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_subprocess_exec)
 
     settings = Settings(mock=False)
-    mgr = ExtendDisplayManager(settings, fake_adb, injector=StubInjector())
+    mgr = ExtendDisplayManager(
+        settings,
+        fake_adb,
+        injector=StubInjector(),
+        prefs_path=tmp_path / "prefs.json",
+    )
     mgr._ffmpeg_path = "C:/fake/ffmpeg.exe"
 
     async def _run() -> None:
@@ -759,7 +772,9 @@ def test_manager_open_on_tablet_real_adb_command(tmp_path: Path, monkeypatch: py
     asyncio.run(_run())
 
 
-def test_manager_auto_virtual_display_expand_collapse_and_usb_disconnect(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_manager_auto_virtual_display_expand_collapse_and_usb_disconnect(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     from app.device_monitor import EventBus
 
     primary = StubMonitor(id="display-0", index=0, device_name=r"\\.\DISPLAY1", primary=True, is_virtual=False, x=0)
@@ -846,7 +861,13 @@ def test_manager_auto_virtual_display_expand_collapse_and_usb_disconnect(monkeyp
 
     bus = EventBus()
     fake_adb = FakeAdb()
-    mgr = ExtendDisplayManager(Settings(mock=False), fake_adb, injector=StubInjector(), bus=bus)
+    mgr = ExtendDisplayManager(
+        Settings(mock=False),
+        fake_adb,
+        injector=StubInjector(),
+        bus=bus,
+        prefs_path=tmp_path / "prefs.json",
+    )
     mgr._ffmpeg_path = "C:/fake/ffmpeg.exe"
 
     async def _run() -> None:
@@ -889,5 +910,144 @@ def test_manager_auto_virtual_display_expand_collapse_and_usb_disconnect(monkeyp
         await mgr.set_virtual_display(True)
         await mgr.stop()
         assert state["virtual_active"] is True
+
+    asyncio.run(_run())
+
+
+def test_manager_auto_start_on_plug_prefs_persistence_and_before_start_hook(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from app.device_monitor import EventBus
+
+    prefs_file = tmp_path / "display-prefs.json"
+    bus = EventBus()
+    fake_adb = FakeAdb()
+    before_start_calls = 0
+
+    async def on_before_start() -> list[str]:
+        nonlocal before_start_calls
+        before_start_calls += 1
+        return ["PHONE01"]
+
+    # 1) 写入即插即用偏好并确认落盘可被新实例加载
+    mgr1 = ExtendDisplayManager(
+        Settings(mock=True, port=18765),
+        fake_adb,
+        injector=StubInjector(),
+        prefs_path=prefs_file,
+    )
+    saved = mgr1.update_auto_start_config(
+        enabled=True,
+        serial="TAB_PLUG",
+        open_tablet=True,
+        fps=144,
+        max_width=0,
+        bit_rate=30_000_000,
+    )
+    assert saved["enabled"] is True
+    assert saved["serial"] == "TAB_PLUG"
+    assert saved["fps"] == 144
+    assert prefs_file.is_file()
+
+    # 2) 新实例重启加载偏好，收到常用平板上线边沿事件后自动启动副屏并触发暂停后台手机流回调
+    mgr2 = ExtendDisplayManager(
+        Settings(mock=True, port=18765),
+        fake_adb,
+        injector=StubInjector(),
+        bus=bus,
+        on_before_start=on_before_start,
+        prefs_path=prefs_file,
+    )
+    assert mgr2.auto_start_config()["enabled"] is True
+    assert mgr2.auto_start_config()["serial"] == "TAB_PLUG"
+    assert mgr2.auto_start_config()["fps"] == 144
+
+    async def _run() -> None:
+        await mgr2.start()
+
+        # 未授权状态不触发
+        bus.publish({"type": "device_connected", "serial": "TAB_PLUG", "device": {"usbState": "unauthorized"}})
+        await asyncio.sleep(0.05)
+        assert mgr2.status()["active"] is False
+
+        # 其他手机接入不触发
+        bus.publish({"type": "device_connected", "serial": "OTHER_PHONE", "device": {"usbState": "device"}})
+        await asyncio.sleep(0.05)
+        assert mgr2.status()["active"] is False
+
+        # 常用平板授权上线 -> 触发自动启动与 on_before_start
+        bus.publish({"type": "device_state_changed", "serial": "TAB_PLUG", "device": {"usbState": "device"}})
+        for _ in range(40):
+            if mgr2.status()["active"]:
+                break
+            await asyncio.sleep(0.02)
+        assert mgr2.status()["active"] is True
+        assert mgr2.status()["serial"] == "TAB_PLUG"
+        assert mgr2.status()["targetFps"] == 144
+        assert before_start_calls == 1
+
+        # 手动停止后，只要设备未拔线重插，重复收到 device_state_changed 不会反复重启
+        await mgr2.stop_session()
+        bus.publish({"type": "device_state_changed", "serial": "TAB_PLUG", "device": {"usbState": "device"}})
+        await asyncio.sleep(0.06)
+        assert mgr2.status()["active"] is False
+
+        # 拔线再重新插入 -> 再次自动启动
+        bus.publish({"type": "device_disconnected", "serial": "TAB_PLUG"})
+        await asyncio.sleep(0.04)
+        bus.publish({"type": "device_connected", "serial": "TAB_PLUG", "device": {"usbState": "device"}})
+        for _ in range(40):
+            if mgr2.status()["active"]:
+                break
+            await asyncio.sleep(0.02)
+        assert mgr2.status()["active"] is True
+        assert before_start_calls == 2
+
+        # 仅观看防误触模式仍允许快捷键事件
+        mgr2.set_touch_enabled(False)
+        res_shortcut = mgr2.handle_input({"type": "shortcut", "name": "desktop"})
+        assert res_shortcut["ok"] is True
+
+        await mgr2.stop()
+
+    asyncio.run(_run())
+
+
+def test_scrcpy_pause_idle_streams() -> None:
+    from app.device_monitor import DeviceMonitor, EventBus
+    from app.mock import MockAdb
+    from app.scrcpy_manager import ScrcpyManager
+    from app.streams import StreamHub
+
+    async def _run() -> None:
+        settings = Settings(mock=True)
+        adb = MockAdb()
+        bus = EventBus()
+        monitor = DeviceMonitor(settings, adb, bus)
+        streams = StreamHub(monitor)
+        mgr = ScrcpyManager(settings, adb, monitor, streams)
+        await monitor.start()
+        await asyncio.sleep(0.08)
+
+        devices = monitor.device_list()
+        assert devices
+        serial = devices[0]["serial"]
+        await mgr.start_stream(serial)
+        assert mgr.status(serial)["active"] is True
+
+        # 有订阅者时 force=False 不会打断观看中的流
+        q = streams.subscribe(serial)
+        paused_none = await mgr.pause_idle_streams(force=False)
+        assert paused_none == []
+        assert mgr.status(serial)["active"] is True
+
+        # 切走标签页取消订阅后，pause_idle_streams 立即回收，无需等 20s
+        streams.unsubscribe(serial, q)
+        paused = await mgr.pause_idle_streams(force=False)
+        assert serial in paused
+        assert mgr.status(serial)["active"] is False
+
+        await mgr.stop()
+        await monitor.stop()
 
     asyncio.run(_run())

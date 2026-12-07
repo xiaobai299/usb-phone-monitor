@@ -15,11 +15,14 @@ import contextlib
 import io
 import json
 import logging
+import os
 import secrets
 import shlex
+import sys
 import time
 import uuid
 from collections import deque
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -243,6 +246,15 @@ def _set_virtual_display_active(active: bool, *, mock: bool = False) -> dict[str
     return set_virtual_display_active(active, mock=mock)
 
 
+def _default_display_prefs_path() -> Path:
+    """返回有线副屏用户偏好文件的默认落盘路径（位于用户应用数据目录，不污染代码仓库）。"""
+    if sys.platform == "win32":
+        appdata = os.environ.get("APPDATA", "").strip()
+        if appdata:
+            return Path(appdata) / "USB Phone Monitor" / "display-prefs.json"
+    return Path.home() / ".config" / "usb-phone-monitor" / "display-prefs.json"
+
+
 def _build_default_injector(*, dry_run: bool = False) -> Any:
     from .display_input import DesktopInputInjector
 
@@ -347,10 +359,20 @@ class ExtendDisplayManager:
         injector: Any | None = None,
         ffmpeg_path: str | None = None,
         bus: Any | None = None,
+        monitor: Any | None = None,
+        on_before_start: Callable[[], Awaitable[Any]] | None = None,
+        prefs_path: Path | None = None,
     ) -> None:
         self.settings = settings
         self.adb = adb
         self._bus = bus
+        self._device_monitor = monitor
+        self._on_before_start = on_before_start
+        self._prefs_path: Path | None = (
+            prefs_path
+            if prefs_path is not None
+            else (None if settings.mock else _default_display_prefs_path())
+        )
         self._ffmpeg_explicit = ffmpeg_path
         self._ffmpeg_path: str | None = find_ffmpeg(ffmpeg_path)
         self._hub = DisplayHub()
@@ -374,6 +396,7 @@ class ExtendDisplayManager:
         self._serial: str | None = None
         self._reverse_active: bool = False
         self._reverse_port: int | None = None
+        self._server_port: int = int(settings.port)
         self._target_fps: int = 60
         self._output_width: int = 0
         self._output_height: int = 0
@@ -388,29 +411,172 @@ class ExtendDisplayManager:
         self._auto_manage_virtual_display: bool = True
         self._virtual_display_auto_activated: bool = False
 
+        # 插上常用平板自动开启副屏（即插即用）持久化偏好
+        self._auto_start_on_plug: bool = False
+        self._auto_start_serial: str = ""
+        self._auto_start_open_tablet: bool = True
+        self._auto_start_fps: int = 120
+        self._auto_start_max_width: int = 0
+        self._auto_start_bit_rate: int = 20_000_000
+        self._auto_start_encoder: str = "auto"
+        self._auto_start_capture_mode: str = "auto"
+        self._auto_start_touch_enabled: bool = True
+
+        self._known_online_serials: set[str] = set()
+        self._auto_start_task: asyncio.Task[None] | None = None
+
         self._stop_event: asyncio.Event = asyncio.Event()
         self._capture_task: asyncio.Task[None] | None = None
         self._process: asyncio.subprocess.Process | None = None
         self._device_watch_task: asyncio.Task[None] | None = None
         self._bus_queue: asyncio.Queue[dict[str, Any]] | None = None
 
+        self._load_prefs()
+
+    # ---------------------------------------------------------------- 偏好持久化
+    def _load_prefs(self) -> None:
+        if self._prefs_path is None or not self._prefs_path.is_file():
+            return
+        try:
+            raw = json.loads(self._prefs_path.read_text(encoding="utf-8"))
+            if not isinstance(raw, dict):
+                return
+            if "autoManageVirtualDisplay" in raw:
+                self._auto_manage_virtual_display = bool(raw["autoManageVirtualDisplay"])
+            if "autoStartOnPlug" in raw:
+                self._auto_start_on_plug = bool(raw["autoStartOnPlug"])
+            if isinstance(raw.get("autoStartSerial"), str):
+                self._auto_start_serial = raw["autoStartSerial"].strip()
+            if "autoStartOpenTablet" in raw:
+                self._auto_start_open_tablet = bool(raw["autoStartOpenTablet"])
+            if isinstance(raw.get("fps"), int) and _MIN_FPS <= raw["fps"] <= _MAX_FPS:
+                self._auto_start_fps = raw["fps"]
+            if isinstance(raw.get("maxWidth"), int) and _MIN_MAX_WIDTH <= raw["maxWidth"] <= _MAX_MAX_WIDTH:
+                self._auto_start_max_width = raw["maxWidth"]
+            if isinstance(raw.get("bitRate"), int) and _MIN_BITRATE <= raw["bitRate"] <= _MAX_BITRATE:
+                self._auto_start_bit_rate = raw["bitRate"]
+            if isinstance(raw.get("encoder"), str) and (
+                raw["encoder"] == "auto" or raw["encoder"] in SUPPORTED_ENCODERS
+            ):
+                self._auto_start_encoder = raw["encoder"]
+            if isinstance(raw.get("captureMode"), str) and (
+                raw["captureMode"] == "auto" or raw["captureMode"] in SUPPORTED_CAPTURE_MODES
+            ):
+                self._auto_start_capture_mode = raw["captureMode"]
+            if "touchEnabled" in raw:
+                self._auto_start_touch_enabled = bool(raw["touchEnabled"])
+        except Exception as exc:
+            logger.debug("读取有线副屏偏好文件失败（已使用默认值）：%s", exc)
+
+    def _save_prefs(self) -> None:
+        if self._prefs_path is None:
+            return
+        payload = {
+            "autoManageVirtualDisplay": self._auto_manage_virtual_display,
+            "autoStartOnPlug": self._auto_start_on_plug,
+            "autoStartSerial": self._auto_start_serial,
+            "autoStartOpenTablet": self._auto_start_open_tablet,
+            "fps": self._auto_start_fps,
+            "maxWidth": self._auto_start_max_width,
+            "bitRate": self._auto_start_bit_rate,
+            "encoder": self._auto_start_encoder,
+            "captureMode": self._auto_start_capture_mode,
+            "touchEnabled": self._auto_start_touch_enabled,
+        }
+        try:
+            self._prefs_path.parent.mkdir(parents=True, exist_ok=True)
+            tmp_path = self._prefs_path.with_suffix(".json.tmp")
+            tmp_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+            tmp_path.replace(self._prefs_path)
+        except Exception as exc:
+            logger.debug("保存有线副屏偏好文件失败：%s", exc)
+
+    def auto_start_config(self) -> dict[str, Any]:
+        return {
+            "enabled": self._auto_start_on_plug,
+            "serial": self._auto_start_serial,
+            "openTablet": self._auto_start_open_tablet,
+            "fps": self._auto_start_fps,
+            "maxWidth": self._auto_start_max_width,
+            "bitRate": self._auto_start_bit_rate,
+            "encoder": self._auto_start_encoder,
+            "captureMode": self._auto_start_capture_mode,
+            "touchEnabled": self._auto_start_touch_enabled,
+        }
+
+    def update_auto_start_config(
+        self,
+        *,
+        enabled: bool | None = None,
+        serial: str | None = None,
+        open_tablet: bool | None = None,
+        fps: int | None = None,
+        max_width: int | None = None,
+        bit_rate: int | None = None,
+        encoder: str | None = None,
+        capture_mode: str | None = None,
+        touch_enabled: bool | None = None,
+    ) -> dict[str, Any]:
+        """更新「插上常用平板自动开启有线副屏」配置并落盘保存。"""
+        if fps is not None:
+            if not (_MIN_FPS <= int(fps) <= _MAX_FPS):
+                raise ApiError(ErrorCode.BAD_REQUEST, f"fps 必须在 {_MIN_FPS}..{_MAX_FPS} 之间")
+            self._auto_start_fps = int(fps)
+        if max_width is not None:
+            if not (_MIN_MAX_WIDTH <= int(max_width) <= _MAX_MAX_WIDTH):
+                raise ApiError(ErrorCode.BAD_REQUEST, f"maxWidth 必须在 {_MIN_MAX_WIDTH}..{_MAX_MAX_WIDTH} 之间")
+            self._auto_start_max_width = int(max_width)
+        if bit_rate is not None:
+            if not (_MIN_BITRATE <= int(bit_rate) <= _MAX_BITRATE):
+                raise ApiError(ErrorCode.BAD_REQUEST, f"bitRate 必须在 {_MIN_BITRATE}..{_MAX_BITRATE} 之间")
+            self._auto_start_bit_rate = int(bit_rate)
+        if encoder is not None:
+            if encoder != "auto" and encoder not in SUPPORTED_ENCODERS:
+                raise ApiError(ErrorCode.BAD_REQUEST, f"不支持的编码器：{encoder}")
+            self._auto_start_encoder = encoder
+        if capture_mode is not None:
+            if capture_mode != "auto" and capture_mode not in SUPPORTED_CAPTURE_MODES:
+                raise ApiError(ErrorCode.BAD_REQUEST, f"不支持的抓屏模式：{capture_mode}")
+            self._auto_start_capture_mode = capture_mode
+        if touch_enabled is not None:
+            self._auto_start_touch_enabled = bool(touch_enabled)
+        if open_tablet is not None:
+            self._auto_start_open_tablet = bool(open_tablet)
+        if serial is not None:
+            self._auto_start_serial = serial.strip()
+        if enabled is not None:
+            self._auto_start_on_plug = bool(enabled)
+        self._save_prefs()
+        return self.auto_start_config()
+
     # ---------------------------------------------------------------- 生命周期
     async def start(self) -> None:
-        """应用启动钩子：预探测 FFmpeg、可用编码器，并监听绑定的平板拔线事件。"""
+        """应用启动钩子：预探测 FFmpeg、可用编码器，并监听平板热插拔事件。"""
         if not self._ffmpeg_path:
             self._ffmpeg_path = find_ffmpeg(self._ffmpeg_explicit)
         if self._ffmpeg_path and not self.settings.mock:
             with contextlib.suppress(Exception):
                 await probe_encoders(self._ffmpeg_path)
+        # 记录启动时已在线的设备，确保即插即用只在「离线 → 上线」的新插入边沿触发
+        if self._device_monitor is not None:
+            with contextlib.suppress(Exception):
+                for item in self._device_monitor.device_list():
+                    if isinstance(item, dict) and item.get("usbState") == "device" and item.get("serial"):
+                        self._known_online_serials.add(str(item["serial"]).strip())
         if self._bus is not None and self._device_watch_task is None:
             self._bus_queue = self._bus.subscribe()
             self._device_watch_task = asyncio.create_task(
-                self._watch_device_disconnects(),
+                self._watch_device_events(),
                 name="display-device-watch",
             )
 
     async def stop(self) -> None:
         """应用退出钩子：停止抓屏、清理 ADB 隧道，并按需自动收起虚拟副屏。"""
+        if self._auto_start_task is not None:
+            self._auto_start_task.cancel()
+            with contextlib.suppress(asyncio.CancelledError, Exception):
+                await self._auto_start_task
+            self._auto_start_task = None
         if self._device_watch_task is not None:
             self._device_watch_task.cancel()
             with contextlib.suppress(asyncio.CancelledError, Exception):
@@ -427,8 +593,11 @@ class ExtendDisplayManager:
         if self._auto_manage_virtual_display and not self.settings.mock:
             await self._collapse_virtual_display_if_active(reason="应用退出")
 
-    async def _watch_device_disconnects(self) -> None:
-        """监听绑定平板 USB 断开事件：拔线后自动停流并收起虚拟副屏。"""
+    async def _watch_device_events(self) -> None:
+        """监听 USB 设备热插拔事件：
+        - 绑定平板拔线 → 自动停流并收起虚拟副屏；
+        - 常用平板新插入并授权就绪 → 按需自动展开虚拟副屏、开启推流并拉起平板全屏。
+        """
         queue = self._bus_queue
         if queue is None:
             return
@@ -437,15 +606,105 @@ class ExtendDisplayManager:
                 event = await queue.get()
                 if not isinstance(event, dict):
                     continue
-                if event.get("type") != "device_disconnected":
-                    continue
+                ev_type = str(event.get("type") or "")
                 serial = str(event.get("serial") or "").strip()
-                if serial and self._active and self._serial == serial:
-                    logger.info("检测到有线副屏绑定的设备 %s 已断开 USB，自动停止会话并按需收起虚拟副屏", serial)
-                    with contextlib.suppress(Exception):
-                        await self.stop_session()
+                if not serial:
+                    continue
+
+                if ev_type == "device_disconnected":
+                    self._known_online_serials.discard(serial)
+                    if self._active and self._serial == serial:
+                        logger.info("检测到有线副屏绑定的设备 %s 已断开 USB，自动停止会话并按需收起虚拟副屏", serial)
+                        with contextlib.suppress(Exception):
+                            await self.stop_session()
+                    continue
+
+                if ev_type in {"device_connected", "device_state_changed"}:
+                    device_obj = event.get("device") if isinstance(event.get("device"), dict) else {}
+                    usb_state = str(device_obj.get("usbState") or "")
+                    if usb_state != "device":
+                        self._known_online_serials.discard(serial)
+                        continue
+                    already_online = serial in self._known_online_serials
+                    self._known_online_serials.add(serial)
+                    if (
+                        not already_online
+                        and self._auto_start_on_plug
+                        and self._auto_start_serial
+                        and serial == self._auto_start_serial
+                        and not self._active
+                    ):
+                        if self._auto_start_task is None or self._auto_start_task.done():
+                            self._auto_start_task = asyncio.create_task(
+                                self._trigger_auto_start_for_device(serial),
+                                name=f"display-autostart-{serial}",
+                            )
         except asyncio.CancelledError:
             raise
+
+    async def _trigger_auto_start_for_device(self, serial: str) -> None:
+        """延迟防抖后自动为刚插入的常用平板展开虚拟副屏、推流并唤起全屏端。"""
+        try:
+            if not self.settings.mock:
+                await asyncio.sleep(0.6)
+            if (
+                not self._auto_start_on_plug
+                or serial != self._auto_start_serial
+                or serial not in self._known_online_serials
+                or self._active
+            ):
+                return
+
+            monitors = _enumerate_monitors(mock=bool(self.settings.mock))
+            vdd_status = _get_virtual_display_status(monitors, mock=bool(self.settings.mock))
+            active_virt = next((m for m in monitors if getattr(m, "is_virtual", False)), None)
+            if active_virt is not None:
+                target_monitor_id = active_virt.id
+            elif getattr(vdd_status, "has_virtual_adapter", False):
+                target_monitor_id = AUTO_VIRTUAL_MONITOR_ID
+            elif monitors:
+                target_monitor_id = monitors[0].id
+            else:
+                logger.warning("插线自动开启副屏中止：未检测到任何显示器")
+                return
+
+            logger.info(
+                "检测到常用副屏平板 %s 已插入，自动开启有线副屏（monitor=%s, fps=%s）",
+                serial,
+                target_monitor_id,
+                self._auto_start_fps,
+            )
+            cfg = DisplaySessionConfig(
+                monitor_id=target_monitor_id,
+                serial=serial,
+                fps=self._auto_start_fps,
+                max_width=self._auto_start_max_width,
+                bit_rate=self._auto_start_bit_rate,
+                encoder=self._auto_start_encoder,
+                capture_mode=self._auto_start_capture_mode,
+                touch_enabled=self._auto_start_touch_enabled,
+                auto_manage_virtual=self._auto_manage_virtual_display,
+            )
+            await self.start_session(cfg, server_port=self._server_port or int(self.settings.port))
+            if self._auto_start_open_tablet:
+                with contextlib.suppress(Exception):
+                    await self.open_on_tablet(serial)
+            if self._bus is not None:
+                self._bus.publish(
+                    {
+                        "type": "alert",
+                        "level": "info",
+                        "code": "display_auto_started",
+                        "serial": serial,
+                        "message": f"检测到常用平板 {serial} 接入，已自动开启有线扩展副屏。",
+                        "ts": int(time.time() * 1000),
+                    }
+                )
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            logger.warning("插线自动开启副屏失败（%s）：%s", serial, exc)
+            self._last_error = f"插线自动开启副屏失败：{exc}"
 
     async def _collapse_virtual_display_if_active(self, *, reason: str) -> bool:
         """若当前存在活动虚拟副屏，则无弹窗收起并切回物理屏。"""
@@ -473,8 +732,9 @@ class ExtendDisplayManager:
             await asyncio.sleep(_VIRTUAL_MOUNT_POLL_SEC)
 
     def set_auto_manage_virtual_display(self, enabled: bool) -> dict[str, Any]:
-        """更新「按需自动展开/收起虚拟副屏」偏好。"""
+        """更新「按需自动展开/收起虚拟副屏」偏好并落盘保存。"""
         self._auto_manage_virtual_display = bool(enabled)
+        self._save_prefs()
         return {"autoManageVirtualDisplay": self._auto_manage_virtual_display}
 
     async def set_virtual_display(self, active: bool) -> dict[str, Any]:
@@ -530,6 +790,7 @@ class ExtendDisplayManager:
             "encoders": encoders,
             "ffmpegAvailable": ffmpeg_available,
             "autoManageVirtualDisplay": self._auto_manage_virtual_display,
+            "autoStart": self.auto_start_config(),
             "session": self.status(),
         }
 
@@ -580,8 +841,14 @@ class ExtendDisplayManager:
         self._validate_config(config, server_port)
 
         async with self._lock:
+            self._server_port = int(server_port)
             if config.auto_manage_virtual is not None:
                 self._auto_manage_virtual_display = bool(config.auto_manage_virtual)
+
+            # 启动有线副屏前顺手暂停无观看端的后台手机 scrcpy 推流，释放 USB 带宽并降低手机发热
+            if self._on_before_start is not None:
+                with contextlib.suppress(Exception):
+                    await self._on_before_start()
 
             # 重启/更新参数时不收起虚拟副屏，避免屏幕来回闪烁
             await self._stop_session_locked(collapse_virtual=False)
@@ -667,6 +934,15 @@ class ExtendDisplayManager:
             self._codec_string = "avc1.42001E"
 
             self._publish_current_config()
+
+            # 顺便把最新参数同步到即插即用预设，确保下次插线沿用相同画质与帧率
+            self._auto_start_fps = int(config.fps)
+            self._auto_start_max_width = int(config.max_width)
+            self._auto_start_bit_rate = int(config.bit_rate)
+            self._auto_start_encoder = config.encoder
+            self._auto_start_capture_mode = config.capture_mode
+            self._auto_start_touch_enabled = bool(config.touch_enabled)
+            self._save_prefs()
 
             if self.settings.mock:
                 self._capture_task = asyncio.create_task(
@@ -892,10 +1168,12 @@ class ExtendDisplayManager:
         return secrets.compare_digest(self._token, str(token))
 
     def handle_input(self, event: dict[str, Any]) -> dict[str, Any]:
-        """转发平板触控/滚轮事件到目标显示器。"""
+        """转发平板触控/滚轮/快捷键/文本事件到目标显示器。"""
         if not self._active or self._monitor is None:
             return {"ok": False, "ignored": True, "reason": "session_inactive"}
-        if not self._touch_enabled:
+        ev_type = str(event.get("type", "")).lower() if isinstance(event, dict) else ""
+        # 「仅观看防误触」模式拦截画布指针与滚轮，但放行侧边工具条主动点击的快捷键与文本输入
+        if not self._touch_enabled and ev_type not in {"shortcut", "text"}:
             return {"ok": False, "ignored": True, "reason": "touch_disabled"}
 
         if self._injector is None:

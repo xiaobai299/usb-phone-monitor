@@ -191,12 +191,25 @@ export interface DisplaySessionStatus {
   lastError: string
 }
 
+export interface DisplayAutoStartConfig {
+  enabled: boolean
+  serial: string
+  openTablet: boolean
+  fps: number
+  maxWidth: number
+  bitRate: number
+  encoder: string
+  captureMode: string
+  touchEnabled: boolean
+}
+
 export interface DisplayOverview {
   monitors: DisplayMonitorInfo[]
   virtualDisplay: VirtualDisplayStatus
   encoders: string[]
   ffmpegAvailable: boolean
   autoManageVirtualDisplay?: boolean
+  autoStart?: DisplayAutoStartConfig
   session: DisplaySessionStatus
 }
 

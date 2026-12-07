@@ -11,7 +11,7 @@ import { StreamPlayer } from './components/StreamPlayer'
 import { UnlockPanel } from './components/UnlockPanel'
 import { useControl } from './hooks/useControl'
 import { useMonitor } from './hooks/useMonitor'
-import { API_ENDPOINT_LABEL, isDesktopEnvironment } from './lib/api'
+import { api, API_ENDPOINT_LABEL, isDesktopEnvironment } from './lib/api'
 
 function EmptyState({ backendOnline, onRefresh }: { backendOnline: boolean; onRefresh: () => void }) {
   return (
@@ -52,6 +52,39 @@ export default function App() {
       : 'monitor',
   )
   const [displayActive, setDisplayActive] = useState(false)
+
+  // 切到「有线副屏」页后，立即暂停后台已无观看端的手机 scrcpy 推流，降低手机发热并释放 USB 带宽
+  useEffect(() => {
+    if (!backendOnline || activeTab !== 'display') return
+    const timer = window.setTimeout(() => {
+      void api.pauseStreams(false).catch(() => {
+        // 静默忽略瞬时网络抖动
+      })
+    }, 180)
+    return () => window.clearTimeout(timer)
+  }, [activeTab, backendOnline])
+
+  // 在「手机监控」页也定期同步一次副屏运行状态（如插上平板自动开启副屏时点亮顶栏绿点）
+  useEffect(() => {
+    if (!backendOnline || activeTab === 'display') return
+    let cancelled = false
+    const syncDisplayStatus = () => {
+      void api
+        .displayMonitors()
+        .then(data => {
+          if (!cancelled) setDisplayActive(Boolean(data.session?.active))
+        })
+        .catch(() => {
+          // 静默忽略
+        })
+    }
+    syncDisplayStatus()
+    const timer = window.setInterval(syncDisplayStatus, 3500)
+    return () => {
+      cancelled = true
+      window.clearInterval(timer)
+    }
+  }, [activeTab, backendOnline])
 
   useEffect(() => {
     if (devices.length === 0) {
