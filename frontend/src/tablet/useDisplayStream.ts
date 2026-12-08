@@ -3,14 +3,23 @@ import {
   annexbToAvcc,
   buildAvcC,
   bytesEqual,
+  codecFromHevcSps,
   codecFromSps,
   FLAG_KEYFRAME,
+  HEVC_NAL_PPS,
+  HEVC_NAL_SPS,
+  HEVC_NAL_VPS,
+  hevcNalUnitType,
+  isHevcIrapNal,
+  isHevcVclNal,
   MSG_CONFIG,
   MSG_H264,
+  MSG_HEVC,
   MSG_JPEG,
   NAL_IDR,
   NAL_PPS,
   NAL_SPS,
+  nalsToAnnexB,
   nalsToAvcc,
   nalUnitType,
   parseBinaryFrame,
@@ -19,7 +28,10 @@ import {
 import { WS_BASE } from '../lib/api'
 import { getEncodedVideoChunkCtor, getVideoDecoderCtor } from '../types/webcodecs'
 import type { WcVideoDecoder, WcVideoFrame } from '../types/webcodecs'
+import { createFrameRenderer } from './gpuSharpen'
+import type { FrameRenderer } from './gpuSharpen'
 import type {
+  ChromaMode,
   DesktopShortcutName,
   DisplayInputClientMessage,
   DisplayInputServerMessage,
@@ -29,6 +41,8 @@ import type {
   DisplayStreamStatus,
   PointerAction,
   PointerButton,
+  SharpenMode,
+  VideoCodecMode,
 } from './types'
 
 const PING_INTERVAL_MS = 2000
@@ -82,12 +96,20 @@ export function useDisplayStream(token: string | null): DisplayStreamApi {
   const [targetFps, setTargetFps] = useState<number | null>(null)
   const [resolution, setResolution] = useState<DisplayResolution | null>(null)
   const [codec, setCodec] = useState<string | null>(null)
+  const [videoCodec, setVideoCodec] = useState<VideoCodecMode>('h264')
+  const [chroma, setChroma] = useState<ChromaMode>('420')
+  const [sharpen, setSharpen] = useState<SharpenMode>('off')
+  const [gpuSharpenReady, setGpuSharpenReady] = useState(false)
   const [monitorId, setMonitorId] = useState<string | null>(null)
   const [renderMode, setRenderMode] = useState<DisplayRenderMode>('none')
   const [rttMs, setRttMs] = useState<number | null>(null)
   const [touchEnabled, setTouchEnabled] = useState(true)
   const [error, setError] = useState<string | null>(null)
   const [reconnectToken, setReconnectToken] = useState(0)
+
+  const sharpenRef = useRef<SharpenMode>('off')
+  const rendererRef = useRef<FrameRenderer | null>(null)
+  const rendererCanvasRef = useRef<HTMLCanvasElement | null>(null)
 
   const inputSocketRef = useRef<WebSocket | null>(null)
   const moveTimerRef = useRef<number | undefined>(undefined)
@@ -259,8 +281,26 @@ export function useDisplayStream(token: string | null): DisplayStreamApi {
     [sendRawInput],
   )
 
+  const setSharpenMode = useCallback(
+    (mode: SharpenMode) => {
+      sharpenRef.current = mode
+      setSharpen(mode)
+      sendRawInput({ type: 'set_sharpen', sharpen: mode })
+    },
+    [sendRawInput],
+  )
+
   const reconnect = useCallback(() => {
     setReconnectToken(prev => prev + 1)
+  }, [])
+
+  // 组件卸载时释放 WebGL GPU 锐化上下文
+  useEffect(() => {
+    return () => {
+      rendererRef.current?.dispose()
+      rendererRef.current = null
+      rendererCanvasRef.current = null
+    }
   }, [])
 
   const normalizedToken = token?.trim() ?? ''
@@ -303,16 +343,34 @@ export function useDisplayStream(token: string | null): DisplayStreamApi {
     let decoderCtor = getVideoDecoderCtor()
     let chunkCtor = getEncodedVideoChunkCtor()
     let decoder: WcVideoDecoder | null = null
+    let decoderKind: VideoCodecMode | null = null
     let configured = false
     let configuredWidth = 0
     let configuredHeight = 0
     let description: Uint8Array | null = null
     let lastSps: Uint8Array | null = null
     let lastPps: Uint8Array | null = null
+    let lastHevcVps: Uint8Array | null = null
+    let lastHevcSps: Uint8Array | null = null
+    let lastHevcPps: Uint8Array | null = null
     let codecString: string | null = null
+    let activeVideoCodec: VideoCodecMode = 'h264'
+    let activeChroma: ChromaMode = '420'
     let videoWidth = 0
     let videoHeight = 0
     let sawKeyframe = false
+
+    const ensureRenderer = (canvas: HTMLCanvasElement): FrameRenderer => {
+      if (rendererRef.current && rendererCanvasRef.current === canvas) {
+        return rendererRef.current
+      }
+      rendererRef.current?.dispose()
+      const created = createFrameRenderer(canvas)
+      rendererRef.current = created
+      rendererCanvasRef.current = canvas
+      setGpuSharpenReady(created.isGpu)
+      return created
+    }
 
     const encodedToken = encodeURIComponent(normalizedToken)
     const streamUrl = `${WS_BASE}/ws/display/stream?token=${encodedToken}`
@@ -322,9 +380,13 @@ export function useDisplayStream(token: string | null): DisplayStreamApi {
       configured = false
       configuredWidth = 0
       configuredHeight = 0
+      decoderKind = null
       description = null
       lastSps = null
       lastPps = null
+      lastHevcVps = null
+      lastHevcSps = null
+      lastHevcPps = null
       sawKeyframe = false
       if (decoder) {
         try {
@@ -401,33 +463,48 @@ export function useDisplayStream(token: string | null): DisplayStreamApi {
         return
       }
       if (canvas.width !== frame.displayWidth || canvas.height !== frame.displayHeight) {
-        canvas.width = frame.displayWidth
-        canvas.height = frame.displayHeight
         setResolution({ width: frame.displayWidth, height: frame.displayHeight })
       }
-      const context = canvas.getContext('2d')
-      context?.drawImage(frame as unknown as CanvasImageSource, 0, 0)
+      const renderer = ensureRenderer(canvas)
+      renderer.draw(
+        frame as unknown as CanvasImageSource,
+        frame.displayWidth,
+        frame.displayHeight,
+        sharpenRef.current,
+      )
       frame.close()
       frameCount += 1
-      currentRenderMode = 'h264'
-      setRenderMode('h264')
+      const mode: DisplayRenderMode = activeVideoCodec === 'hevc' ? 'hevc' : 'h264'
+      currentRenderMode = mode
+      setRenderMode(mode)
       setError(null)
     }
 
-    const ensureDecoder = (): WcVideoDecoder | null => {
+    const formatDecodeError = (rawMessage: string): string => {
+      const lower = rawMessage.toLowerCase()
+      if (activeChroma === '444' && (lower.includes('support') || lower.includes('config') || lower.includes('codec'))) {
+        return `当前平板硬件解码暂不支持 4:4:4 模式（${rawMessage}）；请在电脑端将色彩采样切回 4:2:0，并搭配 H.265 + 文字锐化以获得 144Hz 清晰画质`
+      }
+      if (activeVideoCodec === 'hevc' && (lower.includes('support') || lower.includes('config'))) {
+        return `当前浏览器/WebView 暂不支持该 HEVC 配置（${rawMessage}）；可在电脑端切回 H.264 编码重试`
+      }
+      return `视频解码异常，正在自动恢复：${rawMessage}`
+    }
+
+    const ensureDecoder = (kind: VideoCodecMode): WcVideoDecoder | null => {
       if (!decoderCtor || !chunkCtor) return null
-      if (decoder && decoder.state !== 'closed') return decoder
-      decoder = null
-      configured = false
+      if (decoder && decoder.state !== 'closed' && decoderKind === kind) return decoder
+      resetDecoder()
       try {
         decoder = new decoderCtor({
           output: frame => drawVideoFrame(frame),
           error: err => {
             if (disposed) return
-            setError(`视频解码异常，正在自动恢复：${err.message}`)
+            setError(formatDecodeError(err.message))
             resetDecoder()
           },
         })
+        decoderKind = kind
         return decoder
       } catch (err) {
         setError(
@@ -446,9 +523,33 @@ export function useDisplayStream(token: string | null): DisplayStreamApi {
         const nextHeight =
           typeof config.height === 'number' && config.height > 0 ? config.height : 0
         const nextCodec = typeof config.codec === 'string' && config.codec ? config.codec : ''
+        const nextVideoCodec: VideoCodecMode =
+          config.videoCodec === 'hevc' || nextCodec.startsWith('hev1') || nextCodec.startsWith('hvc1')
+            ? 'hevc'
+            : 'h264'
+        const nextChroma: ChromaMode = config.chroma === '444' ? '444' : '420'
+        const nextSharpen: SharpenMode | null =
+          config.sharpen === 'off' || config.sharpen === 'mild' || config.sharpen === 'strong'
+            ? config.sharpen
+            : null
         const nextMonitorId =
           typeof config.monitorId === 'string' && config.monitorId ? config.monitorId : null
         const nextFps = typeof config.fps === 'number' && config.fps > 0 ? config.fps : null
+
+        if (nextVideoCodec !== activeVideoCodec) {
+          activeVideoCodec = nextVideoCodec
+          codecString = null
+          resetDecoder()
+        }
+        setVideoCodec(nextVideoCodec)
+
+        activeChroma = nextChroma
+        setChroma(nextChroma)
+
+        if (nextSharpen !== null) {
+          sharpenRef.current = nextSharpen
+          setSharpen(nextSharpen)
+        }
 
         if (nextWidth > 0 && nextHeight > 0) {
           const sizeChanged =
@@ -465,7 +566,7 @@ export function useDisplayStream(token: string | null): DisplayStreamApi {
             canvas.height = nextHeight
           }
           if (sizeChanged && configured) {
-            // 分辨率动态变更：等待后续 SPS/PPS + 关键帧重新配置解码器
+            // 分辨率动态变更：等待后续参数集 + 关键帧重新配置解码器
             configured = false
             sawKeyframe = false
           }
@@ -490,6 +591,7 @@ export function useDisplayStream(token: string | null): DisplayStreamApi {
     }
 
     const handleH264Frame = (payload: Uint8Array, flags: number, ptsUs: number) => {
+      activeVideoCodec = 'h264'
       if (!decoderCtor || !chunkCtor) {
         if (currentRenderMode === 'none') {
           setError('当前浏览器不支持 WebCodecs 硬件解码，请使用 Chrome/Edge 或切换兼容模式')
@@ -520,7 +622,7 @@ export function useDisplayStream(token: string | null): DisplayStreamApi {
       }
 
       const activeChunkCtor = chunkCtor
-      const activeDecoder = ensureDecoder()
+      const activeDecoder = ensureDecoder('h264')
       if (!activeDecoder || !activeChunkCtor) return
 
       if (lastSps && lastPps) {
@@ -554,7 +656,7 @@ export function useDisplayStream(token: string | null): DisplayStreamApi {
             setCodec(nextCodec)
           } catch (err) {
             setError(
-              `配置 H.264 解码器失败：${err instanceof Error ? err.message : String(err)}`,
+              formatDecodeError(err instanceof Error ? err.message : String(err)),
             )
             resetDecoder()
             return
@@ -576,7 +678,7 @@ export function useDisplayStream(token: string | null): DisplayStreamApi {
           sawKeyframe = false
         } catch (err) {
           setError(
-            `配置 H.264 解码器失败：${err instanceof Error ? err.message : String(err)}`,
+            formatDecodeError(err instanceof Error ? err.message : String(err)),
           )
           resetDecoder()
           return
@@ -610,7 +712,117 @@ export function useDisplayStream(token: string | null): DisplayStreamApi {
           }),
         )
       } catch (err) {
-        setError(`解码视频帧失败：${err instanceof Error ? err.message : String(err)}`)
+        setError(formatDecodeError(err instanceof Error ? err.message : String(err)))
+        resetDecoder()
+      }
+    }
+
+    const handleHevcFrame = (payload: Uint8Array, flags: number, ptsUs: number) => {
+      activeVideoCodec = 'hevc'
+      if (!decoderCtor || !chunkCtor) {
+        if (currentRenderMode === 'none') {
+          setError('当前浏览器不支持 WebCodecs 硬件解码，请使用 Chrome/Edge 或切回 H.264 兼容模式')
+        }
+        return
+      }
+
+      const nals = splitAnnexB(payload)
+      let hasVpsInFrame = false
+      let hasSpsInFrame = false
+      let hasPpsInFrame = false
+      let hasIrap = false
+      let hasSlice = false
+
+      for (const nal of nals) {
+        const type = hevcNalUnitType(nal)
+        if (type === HEVC_NAL_VPS) {
+          lastHevcVps = nal.slice()
+          hasVpsInFrame = true
+        } else if (type === HEVC_NAL_SPS) {
+          lastHevcSps = nal.slice()
+          hasSpsInFrame = true
+        } else if (type === HEVC_NAL_PPS) {
+          lastHevcPps = nal.slice()
+          hasPpsInFrame = true
+        } else if (isHevcVclNal(type)) {
+          hasSlice = true
+          if (isHevcIrapNal(type)) {
+            hasIrap = true
+          }
+        }
+      }
+
+      const activeChunkCtor = chunkCtor
+      const activeDecoder = ensureDecoder('hevc')
+      if (!activeDecoder || !activeChunkCtor) return
+
+      const nextCodec = lastHevcSps
+        ? codecFromHevcSps(lastHevcSps, codecString || 'hev1.1.6.L120.90')
+        : codecString || 'hev1.1.6.L120.90'
+      const dimensionChanged =
+        videoWidth > 0 &&
+        videoHeight > 0 &&
+        (configuredWidth !== videoWidth || configuredHeight !== videoHeight)
+
+      if (!configured || codecString !== nextCodec || dimensionChanged) {
+        if (!lastHevcSps && !codecString) return
+        codecString = nextCodec
+        try {
+          activeDecoder.configure({
+            codec: nextCodec,
+            codedWidth: videoWidth || undefined,
+            codedHeight: videoHeight || undefined,
+            optimizeForLatency: true,
+            hevc: { format: 'annexb' },
+          })
+          configured = true
+          configuredWidth = videoWidth
+          configuredHeight = videoHeight
+          sawKeyframe = false
+          setCodec(nextCodec)
+        } catch (err) {
+          setError(formatDecodeError(err instanceof Error ? err.message : String(err)))
+          resetDecoder()
+          return
+        }
+      }
+
+      if (!hasSlice || !configured) return
+
+      const isKey = (flags & FLAG_KEYFRAME) !== 0 || hasIrap
+      const queueSize = activeDecoder.decodeQueueSize ?? 0
+      if (!isKey && queueSize > 3) {
+        sawKeyframe = false
+        return
+      }
+      if (isKey) sawKeyframe = true
+      if (!sawKeyframe) return
+
+      try {
+        let data = payload
+        // HEVC Annex-B 关键帧若缺失 VPS/SPS/PPS，自动从缓存前置补齐
+        if (isKey && (!hasVpsInFrame || !hasSpsInFrame || !hasPpsInFrame)) {
+          const prefix: Uint8Array[] = []
+          if (!hasVpsInFrame && lastHevcVps) prefix.push(lastHevcVps)
+          if (!hasSpsInFrame && lastHevcSps) prefix.push(lastHevcSps)
+          if (!hasPpsInFrame && lastHevcPps) prefix.push(lastHevcPps)
+          if (prefix.length > 0) {
+            const prefixBytes = nalsToAnnexB(prefix)
+            const merged = new Uint8Array(prefixBytes.length + payload.length)
+            merged.set(prefixBytes, 0)
+            merged.set(payload, prefixBytes.length)
+            data = merged
+          }
+        }
+        activeDecoder.decode(
+          new activeChunkCtor({
+            type: isKey ? 'key' : 'delta',
+            timestamp: ptsUs,
+            data,
+          }),
+        )
+      } catch (err) {
+        setError(formatDecodeError(err instanceof Error ? err.message : String(err)))
         resetDecoder()
       }
     }
@@ -631,11 +843,10 @@ export function useDisplayStream(token: string | null): DisplayStreamApi {
             return
           }
           if (canvas.width !== bitmap.width || canvas.height !== bitmap.height) {
-            canvas.width = bitmap.width
-            canvas.height = bitmap.height
             setResolution({ width: bitmap.width, height: bitmap.height })
           }
-          canvas.getContext('2d')?.drawImage(bitmap, 0, 0)
+          const renderer = ensureRenderer(canvas)
+          renderer.draw(bitmap, bitmap.width, bitmap.height, sharpenRef.current)
           bitmap.close()
           frameCount += 1
           currentRenderMode = 'jpeg'
@@ -655,6 +866,8 @@ export function useDisplayStream(token: string | null): DisplayStreamApi {
         handleConfigFrame(frame.payload)
       } else if (frame.msgType === MSG_H264) {
         handleH264Frame(frame.payload, frame.flags, frame.ptsUs)
+      } else if (frame.msgType === MSG_HEVC) {
+        handleHevcFrame(frame.payload, frame.flags, frame.ptsUs)
       } else if (frame.msgType === MSG_JPEG) {
         handleJpegFrame(frame.payload)
       }
@@ -752,6 +965,10 @@ export function useDisplayStream(token: string | null): DisplayStreamApi {
       if (msg.type === 'status') {
         if (typeof msg.touchEnabled === 'boolean') {
           setTouchEnabled(msg.touchEnabled)
+        }
+        if (msg.sharpen === 'off' || msg.sharpen === 'mild' || msg.sharpen === 'strong') {
+          sharpenRef.current = msg.sharpen
+          setSharpen(msg.sharpen)
         }
         if (typeof msg.monitorId === 'string' && msg.monitorId) {
           setMonitorId(msg.monitorId)
@@ -869,12 +1086,17 @@ export function useDisplayStream(token: string | null): DisplayStreamApi {
     targetFps,
     resolution,
     codec,
+    videoCodec,
+    chroma,
+    sharpen,
+    gpuSharpenReady,
     monitorId,
     renderMode,
     rttMs,
     touchEnabled,
     error,
     reconnect,
+    setSharpenMode,
     sendPointer,
     sendWheel,
     sendShortcut,

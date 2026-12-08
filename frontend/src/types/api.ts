@@ -186,6 +186,11 @@ export interface DisplaySessionStatus {
   encoderUsed: string
   captureMode: string
   captureUsed: string
+  videoCodec?: 'h264' | 'hevc'
+  videoCodecUsed?: 'h264' | 'hevc'
+  chroma?: '420' | '444'
+  chromaUsed?: '420' | '444'
+  sharpen?: 'off' | 'mild' | 'strong'
   touchEnabled: boolean
   clients: number
   lastError: string
@@ -200,6 +205,9 @@ export interface DisplayAutoStartConfig {
   bitRate: number
   encoder: string
   captureMode: string
+  videoCodec?: 'h264' | 'hevc'
+  chroma?: '420' | '444'
+  sharpen?: 'off' | 'mild' | 'strong'
   touchEnabled: boolean
 }
 
@@ -233,6 +241,9 @@ export interface StartDisplayPayload {
   bitRate?: number
   encoder?: string
   captureMode?: string
+  videoCodec?: 'h264' | 'hevc'
+  chroma?: '420' | '444'
+  sharpen?: 'off' | 'mild' | 'strong'
   touchEnabled?: boolean
   autoManageVirtual?: boolean
 }

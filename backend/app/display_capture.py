@@ -1,7 +1,8 @@
-"""FFmpeg 零延迟抓屏编码、硬件编码器探测与 H.264 Annex-B 帧切分。
+"""FFmpeg 零延迟抓屏编码、硬件编码器探测与 H.264 / H.265 (HEVC) Annex-B 帧切分。
 
-本模块负责将 Windows 目标显示器画面以超低延迟编码为 H.264 Annex-B 字节流，
-并按 Access Unit 边界切分供 WebSocket 广播与平板 WebCodecs ``VideoDecoder`` 硬件解码。
+本模块负责将 Windows 目标显示器画面以超低延迟编码为 H.264 或 H.265 (HEVC) Annex-B 字节流
+（支持标准 4:2:0 与高清晰 4:4:4 色度采样），并按 Access Unit 边界切分供 WebSocket 广播与
+平板 WebCodecs ``VideoDecoder`` 硬件解码。
 """
 
 from __future__ import annotations
@@ -27,8 +28,32 @@ PREFERRED_H264_ENCODERS: tuple[str, ...] = (
     "libx264",
 )
 
+#: H.265 (HEVC) 编码器优先级顺序（硬件优先，软件 libx265 兜底）
+PREFERRED_HEVC_ENCODERS: tuple[str, ...] = (
+    "hevc_nvenc",
+    "hevc_amf",
+    "hevc_qsv",
+    "libx265",
+)
+
+PREFERRED_ALL_ENCODERS: tuple[str, ...] = PREFERRED_H264_ENCODERS + PREFERRED_HEVC_ENCODERS
+
 SUPPORTED_CAPTURE_MODES: frozenset[str] = frozenset({"ddagrab", "gdigrab"})
-SUPPORTED_ENCODERS: frozenset[str] = frozenset(PREFERRED_H264_ENCODERS)
+SUPPORTED_ENCODERS: frozenset[str] = frozenset(PREFERRED_ALL_ENCODERS)
+SUPPORTED_VIDEO_CODECS: frozenset[str] = frozenset({"h264", "hevc"})
+SUPPORTED_CHROMA_MODES: frozenset[str] = frozenset({"420", "444"})
+SUPPORTED_SHARPEN_MODES: frozenset[str] = frozenset({"off", "mild", "strong"})
+ENCODERS_SUPPORTING_444: frozenset[str] = frozenset({"h264_nvenc", "hevc_nvenc", "libx264", "libx265"})
+
+
+def encoder_codec(encoder: str) -> str:
+    """根据编码器名称返回视频编码族：``hevc`` 或 ``h264``。"""
+    return "hevc" if encoder in PREFERRED_HEVC_ENCODERS else "h264"
+
+
+def encoder_supports_444(encoder: str) -> bool:
+    """返回指定编码器是否支持 8-bit 4:4:4 无色度抽样编码。"""
+    return encoder in ENCODERS_SUPPORTING_444
 
 #: 匹配 ``ffmpeg -hide_banner -encoders`` 中的视频编码器行，例如：
 #: `` V..... h264_nvenc           NVIDIA NVENC H.264 encoder (codec h264)``
@@ -145,7 +170,7 @@ async def probe_encoders(ffmpeg_path: str | None) -> list[str]:
         if match:
             found.add(match.group(1))
 
-    result = [enc for enc in PREFERRED_H264_ENCODERS if enc in found]
+    result = [enc for enc in PREFERRED_ALL_ENCODERS if enc in found]
     _ENCODER_CACHE[cache_key] = result
     return list(result)
 
@@ -180,12 +205,19 @@ def build_ffmpeg_capture_cmd(
     encoder: str,
     capture_mode: str,
     zero_copy: bool = False,
+    chroma: str = "420",
 ) -> list[str]:
-    """构造低延迟 Windows 屏幕抓取与 H.264 Annex-B 编码的 FFmpeg 命令行。"""
+    """构造低延迟 Windows 屏幕抓取与 H.264 / H.265 (HEVC) Annex-B 编码的 FFmpeg 命令行。"""
     if capture_mode not in SUPPORTED_CAPTURE_MODES:
         raise ValueError(f"不支持的抓屏模式：{capture_mode}")
     if encoder not in SUPPORTED_ENCODERS:
-        raise ValueError(f"不支持的 H.264 编码器：{encoder}")
+        raise ValueError(f"不支持的视频编码器：{encoder}")
+    if chroma not in SUPPORTED_CHROMA_MODES:
+        raise ValueError(f"不支持的色彩采样模式：{chroma}")
+
+    use_444 = chroma == "444" and encoder_supports_444(encoder)
+    pix_fmt = "yuv444p" if use_444 else "yuv420p"
+    scale_flags = "lanczos" if use_444 else "fast_bilinear"
 
     safe_fps = max(1, int(fps))
     safe_bitrate = max(100_000, int(bit_rate))
@@ -205,29 +237,33 @@ def build_ffmpeg_capture_cmd(
         "low_delay",
     ]
 
+    supports_d3d11_zero_copy = (
+        encoder == "h264_nvenc" and not use_444
+    ) or encoder == "hevc_nvenc"
+
     if capture_mode == "ddagrab":
-        if zero_copy and encoder == "h264_nvenc" and not needs_scale:
+        if zero_copy and supports_d3d11_zero_copy and not needs_scale:
             # 原画分辨率直接将 DXGI D3D11 纹理送入 NVENC 编码，免去 hwdownload 与 CPU 色彩转换
             filter_complex = f"ddagrab=output_idx={int(monitor.index)}:framerate={safe_fps}:draw_mouse=1"
         elif needs_scale:
-            # 需要缩放或兼容双显卡时，通过 hwdownload 转入主内存再缩放为 yuv420p
+            # 需要缩放或兼容双显卡时，通过 hwdownload 转入主内存再缩放为目标采样格式
             filter_complex = (
                 f"ddagrab=output_idx={int(monitor.index)}:framerate={safe_fps}:draw_mouse=1,"
                 f"hwdownload,format=bgra,"
-                f"scale={out_w}:{out_h}:flags=fast_bilinear,format=yuv420p"
+                f"scale={out_w}:{out_h}:flags={scale_flags},format={pix_fmt}"
             )
         else:
             # 分辨率一致时跳过无意义的 scale 滤镜，显著降低 CPU 消耗
             filter_complex = (
                 f"ddagrab=output_idx={int(monitor.index)}:framerate={safe_fps}:draw_mouse=1,"
-                f"hwdownload,format=bgra,format=yuv420p"
+                f"hwdownload,format=bgra,format={pix_fmt}"
             )
         cmd += ["-filter_complex", filter_complex]
     else:
         vf_expr = (
-            f"scale={out_w}:{out_h}:flags=fast_bilinear,format=yuv420p"
+            f"scale={out_w}:{out_h}:flags={scale_flags},format={pix_fmt}"
             if needs_scale
-            else "format=yuv420p"
+            else f"format={pix_fmt}"
         )
         cmd += [
             "-f",
@@ -262,6 +298,7 @@ def build_ffmpeg_capture_cmd(
             "1",
             "-forced-idr",
             "1",
+            *(["-profile:v", "high444p"] if use_444 else []),
             "-g",
             str(gop),
             "-bf",
@@ -274,6 +311,42 @@ def build_ffmpeg_capture_cmd(
             str(bufsize),
             "-f",
             "h264",
+            "pipe:1",
+        ]
+    elif encoder == "hevc_nvenc":
+        nvenc_hevc_extra: list[str] = []
+        if use_444:
+            if capture_mode == "ddagrab" and zero_copy and not needs_scale:
+                nvenc_hevc_extra += ["-rgb_mode", "yuv444"]
+            nvenc_hevc_extra += ["-profile:v", "rext"]
+        else:
+            nvenc_hevc_extra += ["-profile:v", "main"]
+        cmd += [
+            "-c:v",
+            "hevc_nvenc",
+            "-preset",
+            "p1",
+            "-tune",
+            "ull",
+            "-rc",
+            "cbr",
+            "-zerolatency",
+            "1",
+            "-forced-idr",
+            "1",
+            *nvenc_hevc_extra,
+            "-g",
+            str(gop),
+            "-bf",
+            "0",
+            "-b:v",
+            str(safe_bitrate),
+            "-maxrate",
+            str(safe_bitrate),
+            "-bufsize",
+            str(bufsize),
+            "-f",
+            "hevc",
             "pipe:1",
         ]
     elif encoder == "h264_amf":
@@ -298,6 +371,26 @@ def build_ffmpeg_capture_cmd(
             "h264",
             "pipe:1",
         ]
+    elif encoder == "hevc_amf":
+        cmd += [
+            "-c:v",
+            "hevc_amf",
+            "-usage",
+            "ultralowlatency",
+            "-quality",
+            "speed",
+            "-rc",
+            "cbr",
+            "-g",
+            str(gop),
+            "-b:v",
+            str(safe_bitrate),
+            "-maxrate",
+            str(safe_bitrate),
+            "-f",
+            "hevc",
+            "pipe:1",
+        ]
     elif encoder == "h264_qsv":
         cmd += [
             "-c:v",
@@ -316,6 +409,45 @@ def build_ffmpeg_capture_cmd(
             "h264",
             "pipe:1",
         ]
+    elif encoder == "hevc_qsv":
+        cmd += [
+            "-c:v",
+            "hevc_qsv",
+            "-preset",
+            "veryfast",
+            "-low_power",
+            "0",
+            "-g",
+            str(gop),
+            "-bf",
+            "0",
+            "-b:v",
+            str(safe_bitrate),
+            "-f",
+            "hevc",
+            "pipe:1",
+        ]
+    elif encoder == "libx265":
+        cmd += [
+            "-c:v",
+            "libx265",
+            "-preset",
+            "ultrafast",
+            "-tune",
+            "zerolatency",
+            *(["-profile:v", "main444-8"] if use_444 else ["-profile:v", "main"]),
+            "-x265-params",
+            f"repeat-headers=1:keyint={gop}:min-keyint={gop}:bframes=0",
+            "-b:v",
+            str(safe_bitrate),
+            "-maxrate",
+            str(safe_bitrate),
+            "-bufsize",
+            str(bufsize),
+            "-f",
+            "hevc",
+            "pipe:1",
+        ]
     else:  # libx264
         cmd += [
             "-c:v",
@@ -324,6 +456,7 @@ def build_ffmpeg_capture_cmd(
             "ultrafast",
             "-tune",
             "zerolatency",
+            *(["-profile:v", "high444"] if use_444 else []),
             "-x264-params",
             "repeat-headers=1",
             "-g",
@@ -358,6 +491,18 @@ _NAL_AUD = 9
 _VCL_TYPES: frozenset[int] = frozenset({_NAL_SLICE, _NAL_DPA, _NAL_DPB, _NAL_DPC, _NAL_IDR})
 _NON_VCL_AU_PREFIX_TYPES: frozenset[int] = frozenset({_NAL_SEI, _NAL_SPS, _NAL_PPS, _NAL_AUD, 14, 15})
 
+# HEVC (H.265) NAL 类型常量：nal_type = (byte0 >> 1) & 0x3F
+_HEVC_NAL_VPS = 32
+_HEVC_NAL_SPS = 33
+_HEVC_NAL_PPS = 34
+_HEVC_NAL_AUD = 35
+_HEVC_NAL_PREFIX_SEI = 39
+_HEVC_PARAM_SET_TYPES: frozenset[int] = frozenset({_HEVC_NAL_VPS, _HEVC_NAL_SPS, _HEVC_NAL_PPS})
+_HEVC_NON_VCL_AU_PREFIX_TYPES: frozenset[int] = frozenset(
+    {_HEVC_NAL_VPS, _HEVC_NAL_SPS, _HEVC_NAL_PPS, _HEVC_NAL_AUD, _HEVC_NAL_PREFIX_SEI}
+)
+_HEVC_IRAP_TYPES: frozenset[int] = frozenset({16, 17, 18, 19, 20, 21})
+
 
 def _find_start_codes(buf: bytearray) -> list[tuple[int, int]]:
     """在缓冲区中查找所有 Annex-B 起始码 ``00 00 01`` 与 ``00 00 00 01``。
@@ -387,17 +532,19 @@ def _find_start_codes(buf: bytearray) -> list[tuple[int, int]]:
 
 
 class AnnexBSplitter:
-    """增量式 H.264 Annex-B Access Unit（AU）切分器。
+    """增量式 H.264 / H.265 (HEVC) Annex-B Access Unit（AU）切分器。
 
     特点：
+    - 同时支持 H.264（``codec="h264"``）与 H.265/HEVC（``codec="hevc"``）；
     - 同时兼容 3 字节（``00 00 01``）与 4 字节（``00 00 00 01``）起始码；
-    - 同一帧的前导 ``AUD(9)`` / ``SPS(7)`` / ``PPS(8)`` / ``SEI(6)`` 与紧随其后的
-      ``IDR(5)`` 或 ``slice(1)`` 合并为单个 Access Unit；
-    - 支持 ``sliced-threads``（如 ``libx264 -tune zerolatency``）产生的同帧多 slice 合并；
+    - 同一帧的前导参数集/分隔符（H.264: AUD/SPS/PPS/SEI；HEVC: AUD/VPS/SPS/PPS/PREFIX_SEI）
+      与紧随其后的 VCL 切片合并为单个 Access Unit；
+    - 支持 ``sliced-threads`` 产生的同帧多 slice 合并；
     - 当下一帧起始头刚到达缓冲区时立即吐出上一完整 AU，消除额外 1 帧缓冲延迟。
     """
 
-    def __init__(self) -> None:
+    def __init__(self, *, codec: str = "h264") -> None:
+        self._codec = "hevc" if codec == "hevc" else "h264"
         self._buf = bytearray()
         self._current_nals: list[bytes] = []
         self._has_vcl = False
@@ -429,6 +576,23 @@ class AnnexBSplitter:
         """判断当前新到的 NAL 是否标志着一个新的 Access Unit 起点。"""
         if not self._current_nals:
             return False
+
+        if self._codec == "hevc":
+            if nal_type == _HEVC_NAL_AUD:
+                return True
+            if not self._has_vcl:
+                return False
+            if nal_type in _HEVC_NON_VCL_AU_PREFIX_TYPES:
+                return True
+            if nal_type < 32:
+                # IRAP 与非 IRAP 切换必定属于不同帧
+                if (nal_type in _HEVC_IRAP_TYPES) != (self._last_vcl_type in _HEVC_IRAP_TYPES):
+                    return True
+                # HEVC slice segment header 首比特为 first_slice_segment_in_pic_flag（位于 2 字节 NAL 头后首字节 MSB）
+                if first_payload_byte is None or (first_payload_byte & 0x80) != 0:
+                    return True
+            return False
+
         if nal_type == _NAL_AUD:
             return True
         if not self._has_vcl:
@@ -445,11 +609,24 @@ class AnnexBSplitter:
                 return True
         return False
 
+    def _parse_nal_header(self, data: bytes | bytearray, sc_len: int) -> tuple[int, int | None] | None:
+        if self._codec == "hevc":
+            if len(data) <= sc_len + 1:
+                return None
+            nal_type = (data[sc_len] >> 1) & 0x3F
+            first_payload = data[sc_len + 2] if len(data) > sc_len + 2 else None
+            return nal_type, first_payload
+        if len(data) <= sc_len:
+            return None
+        nal_type = data[sc_len] & 0x1F
+        first_payload = data[sc_len + 1] if len(data) > sc_len + 1 else None
+        return nal_type, first_payload
+
     def _push_nal(self, nal_bytes: bytes, sc_len: int, emitted: list[tuple[bytes, bool, bool]]) -> None:
-        if len(nal_bytes) <= sc_len:
+        parsed = self._parse_nal_header(nal_bytes, sc_len)
+        if parsed is None:
             return
-        nal_type = nal_bytes[sc_len] & 0x1F
-        first_payload_byte = nal_bytes[sc_len + 1] if len(nal_bytes) > sc_len + 1 else None
+        nal_type, first_payload_byte = parsed
 
         if self._starts_new_au(nal_type, first_payload_byte):
             au = self._emit_current()
@@ -457,24 +634,41 @@ class AnnexBSplitter:
                 emitted.append(au)
 
         self._current_nals.append(nal_bytes)
-        if nal_type in (_NAL_SPS, _NAL_PPS):
-            self._has_sps_pps = True
-        if nal_type == _NAL_IDR:
-            self._is_keyframe = True
-        if nal_type in _VCL_TYPES:
-            self._has_vcl = True
-            self._last_vcl_type = nal_type
+        if self._codec == "hevc":
+            if nal_type in _HEVC_PARAM_SET_TYPES:
+                self._has_sps_pps = True
+            if nal_type in _HEVC_IRAP_TYPES:
+                self._is_keyframe = True
+            if nal_type < 32:
+                self._has_vcl = True
+                self._last_vcl_type = nal_type
+        else:
+            if nal_type in (_NAL_SPS, _NAL_PPS):
+                self._has_sps_pps = True
+            if nal_type == _NAL_IDR:
+                self._is_keyframe = True
+            if nal_type in _VCL_TYPES:
+                self._has_vcl = True
+                self._last_vcl_type = nal_type
 
     def _peek_and_emit(self, sc_len: int, emitted: list[tuple[bytes, bool, bool]]) -> None:
         """窥视缓冲区尾部尚未闭合的 NAL 头，若其开启新 AU 则立刻吐出上一完整 AU。"""
-        if not self._current_nals or len(self._buf) <= sc_len:
+        if not self._current_nals:
             return
-        nal_type = self._buf[sc_len] & 0x1F
-        if nal_type in (_NAL_SLICE, _NAL_IDR) and self._has_vcl:
+        parsed = self._parse_nal_header(self._buf, sc_len)
+        if parsed is None:
+            return
+        nal_type, first_payload_byte = parsed
+
+        if self._codec == "hevc":
+            if nal_type < 32 and self._has_vcl:
+                if (nal_type in _HEVC_IRAP_TYPES) == (self._last_vcl_type in _HEVC_IRAP_TYPES) and first_payload_byte is None:
+                    return
+        elif nal_type in (_NAL_SLICE, _NAL_IDR) and self._has_vcl:
             # 需要多看 1 字节判断 first_mb_in_slice（除类型变化外）
-            if (nal_type == _NAL_IDR) == (self._last_vcl_type == _NAL_IDR) and len(self._buf) <= sc_len + 1:
+            if (nal_type == _NAL_IDR) == (self._last_vcl_type == _NAL_IDR) and first_payload_byte is None:
                 return
-        first_payload_byte = self._buf[sc_len + 1] if len(self._buf) > sc_len + 1 else None
+
         if self._starts_new_au(nal_type, first_payload_byte):
             au = self._emit_current()
             if au is not None:

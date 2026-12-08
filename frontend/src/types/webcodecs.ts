@@ -16,7 +16,9 @@ export interface WcDecoderConfig {
   codedHeight?: number
   description?: Uint8Array
   optimizeForLatency?: boolean
+  hardwareAcceleration?: 'no-preference' | 'prefer-hardware' | 'prefer-software'
   avc?: { format: 'annexb' | 'avc' }
+  hevc?: { format: 'annexb' | 'hevc' }
 }
 
 export interface WcChunkInit {
@@ -34,10 +36,15 @@ export interface WcVideoDecoder {
   reset(): void
 }
 
-export type WcVideoDecoderCtor = new (init: {
-  output: (frame: WcVideoFrame) => void
-  error: (error: Error) => void
-}) => WcVideoDecoder
+export interface WcVideoDecoderCtor {
+  new (init: {
+    output: (frame: WcVideoFrame) => void
+    error: (error: Error) => void
+  }): WcVideoDecoder
+  isConfigSupported?: (
+    config: WcDecoderConfig,
+  ) => Promise<{ supported?: boolean; config?: WcDecoderConfig }>
+}
 
 export type WcChunkCtor = new (init: WcChunkInit) => unknown
 

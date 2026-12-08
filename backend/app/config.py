@@ -229,7 +229,7 @@ class Settings:
     log_level: str = "INFO"
     static_dir: Path | None = None
     shutdown_token: str = ""
-    app_version: str = "1.3.0"
+    app_version: str = "1.4.0"
 
     @property
     def scrcpy_ready(self) -> bool:

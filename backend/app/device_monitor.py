@@ -277,9 +277,11 @@ class DeviceMonitor:
                 }
             )
             logger.info("设备已连接：%s（%s）", serial, state)
-            # 新设备立即触发一次遥测，前端不必等下一个周期
-            self._spawn(self.refresh(serial, force=True))
+            # 仅设备处于 device 可用态时立即采集遥测，避免 offline/unauthorized 抛未捕获异常
+            if state == "device":
+                self._spawn(self.refresh(serial, force=True))
         elif device.usb_state != state:
+            prev_state = device.usb_state
             device.usb_state = state
             self.bus.publish(
                 {
@@ -289,6 +291,8 @@ class DeviceMonitor:
                     "ts": _now_ms(),
                 }
             )
+            if state == "device" and prev_state != "device":
+                self._spawn(self.refresh(serial, force=True))
         device.last_seen = time.time()
 
         if state == "unauthorized" and serial not in self._unauthorized_alerted:

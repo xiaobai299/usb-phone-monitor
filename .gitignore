@@ -21,6 +21,7 @@ npm-debug.log*
 android-client/.build/
 android-client/.keystore/
 *.apk
+*.idsig
 *.aab
 *.keystore
 *.jks

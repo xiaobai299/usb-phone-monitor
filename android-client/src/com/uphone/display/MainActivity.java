@@ -17,6 +17,7 @@ import android.view.WindowInsets;
 import android.view.WindowInsetsController;
 import android.view.WindowManager;
 import android.webkit.JavascriptInterface;
+import android.webkit.RenderProcessGoneDetail;
 import android.webkit.WebChromeClient;
 import android.webkit.WebResourceError;
 import android.webkit.WebResourceRequest;
@@ -40,8 +41,12 @@ public class MainActivity extends Activity {
     private static final String KEY_LAST_URL = "last_url";
     private static final long BACK_EXIT_WINDOW_MS = 2000L;
 
+    private FrameLayout rootLayout;
     private WebView webView;
     private String currentUrl = "";
+    private String pendingLoadUrl = null;
+    private boolean pendingShowWaiting = false;
+    private boolean isActivityResumed = false;
     private float targetRefreshHz = 120.0f;
     private long lastBackPressAt = 0L;
 
@@ -49,6 +54,11 @@ public class MainActivity extends Activity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+            setShowWhenLocked(true);
+            setTurnScreenOn(true);
+        }
 
         Window window = getWindow();
         window.addFlags(
@@ -67,18 +77,38 @@ public class MainActivity extends Activity {
         }
         applyHighRefreshRate();
 
-        FrameLayout root = new FrameLayout(this);
-        root.setBackgroundColor(Color.BLACK);
+        rootLayout = new FrameLayout(this);
+        rootLayout.setBackgroundColor(Color.BLACK);
+        setContentView(rootLayout);
+        enterImmersiveMode();
 
-        webView = new WebView(this);
-        webView.setBackgroundColor(Color.BLACK);
-        webView.setOverScrollMode(View.OVER_SCROLL_NEVER);
-        webView.setVerticalScrollBarEnabled(false);
-        webView.setHorizontalScrollBarEnabled(false);
-        webView.setScrollBarStyle(View.SCROLLBARS_INSIDE_OVERLAY);
-        webView.setHapticFeedbackEnabled(false);
+        // 延迟到 onResume（确认前台 isTop=true）再创建 WebView，
+        // 避免息屏/后台拉起时创建 WebView 触发厂商自启拦截 SandboxedProcessService
+        handleIncomingIntent(getIntent(), true);
+    }
 
-        WebSettings settings = webView.getSettings();
+    @SuppressLint("SetJavaScriptEnabled")
+    private void createAndAttachWebView() {
+        if (webView != null) {
+            try {
+                rootLayout.removeView(webView);
+                webView.stopLoading();
+                webView.destroy();
+            } catch (Throwable ignored) {
+                // 忽略旧实例清理异常
+            }
+            webView = null;
+        }
+
+        WebView next = new WebView(this);
+        next.setBackgroundColor(Color.BLACK);
+        next.setOverScrollMode(View.OVER_SCROLL_NEVER);
+        next.setVerticalScrollBarEnabled(false);
+        next.setHorizontalScrollBarEnabled(false);
+        next.setScrollBarStyle(View.SCROLLBARS_INSIDE_OVERLAY);
+        next.setHapticFeedbackEnabled(false);
+
+        WebSettings settings = next.getSettings();
         settings.setJavaScriptEnabled(true);
         settings.setDomStorageEnabled(true);
         settings.setMediaPlaybackRequiresUserGesture(false);
@@ -89,9 +119,9 @@ public class MainActivity extends Activity {
         settings.setDisplayZoomControls(false);
         settings.setCacheMode(WebSettings.LOAD_NO_CACHE);
 
-        webView.setWebChromeClient(new WebChromeClient());
-        webView.addJavascriptInterface(new UphoneNativeBridge(), "UphoneNative");
-        webView.setWebViewClient(new WebViewClient() {
+        next.setWebChromeClient(new WebChromeClient());
+        next.addJavascriptInterface(new UphoneNativeBridge(), "UphoneNative");
+        next.setWebViewClient(new WebViewClient() {
             @Override
             public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
                 Uri uri = request != null ? request.getUrl() : null;
@@ -114,19 +144,37 @@ public class MainActivity extends Activity {
                     showWaitingPage("无法连接到电脑副屏服务（" + desc + "）", currentUrl);
                 }
             }
+
+            @Override
+            public boolean onRenderProcessGone(WebView view, RenderProcessGoneDetail detail) {
+                // 联想 ZUI 等系统在息屏/后台拦截或回收 WebView 渲染子进程时，自动销毁重建并重连，避免永久黑屏
+                final String reloadUrl = currentUrl;
+                runOnUiThread(() -> {
+                    if (isFinishing() || isDestroyed()) {
+                        return;
+                    }
+                    createAndAttachWebView();
+                    if (isAllowedLocalUrl(reloadUrl)) {
+                        if (isActivityResumed) {
+                            webView.onResume();
+                            webView.loadUrl(reloadUrl);
+                        } else {
+                            pendingLoadUrl = reloadUrl;
+                        }
+                    }
+                });
+                return true;
+            }
         });
 
-        root.addView(
-                webView,
+        rootLayout.addView(
+                next,
                 new FrameLayout.LayoutParams(
                         FrameLayout.LayoutParams.MATCH_PARENT,
                         FrameLayout.LayoutParams.MATCH_PARENT
                 )
         );
-        setContentView(root);
-        enterImmersiveMode();
-
-        handleIncomingIntent(getIntent(), true);
+        webView = next;
     }
 
     @Override
@@ -140,15 +188,30 @@ public class MainActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
+        isActivityResumed = true;
         applyHighRefreshRate();
         enterImmersiveMode();
+        if (webView == null) {
+            createAndAttachWebView();
+        }
         if (webView != null) {
             webView.onResume();
+            if (pendingLoadUrl != null) {
+                String urlToLoad = pendingLoadUrl;
+                pendingLoadUrl = null;
+                pendingShowWaiting = false;
+                webView.stopLoading();
+                webView.loadUrl(urlToLoad);
+            } else if (pendingShowWaiting) {
+                pendingShowWaiting = false;
+                showWaitingPage("等待电脑端启动有线副屏", "");
+            }
         }
     }
 
     @Override
     protected void onPause() {
+        isActivityResumed = false;
         if (webView != null) {
             webView.onPause();
         }
@@ -201,7 +264,11 @@ public class MainActivity extends Activity {
                 loadDisplayUrl(saved);
                 return;
             }
-            showWaitingPage("等待电脑端启动有线副屏", "");
+            if (!isActivityResumed || webView == null) {
+                pendingShowWaiting = true;
+            } else {
+                showWaitingPage("等待电脑端启动有线副屏", "");
+            }
         }
     }
 
@@ -241,6 +308,14 @@ public class MainActivity extends Activity {
                 .edit()
                 .putString(KEY_LAST_URL, url)
                 .apply();
+        // 若 Activity 尚未进入前台（例如息屏/锁屏时收到 am start），暂存 URL 等 onResume 再加载，
+        // 避免在后台初始化 WebView 渲染进程被厂商自启拦截导致永久黑屏。
+        if (!isActivityResumed || webView == null) {
+            pendingLoadUrl = url;
+            return;
+        }
+        pendingLoadUrl = null;
+        webView.onResume();
         webView.stopLoading();
         webView.loadUrl(url);
     }

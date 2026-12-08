@@ -31,6 +31,7 @@ from dataclasses import dataclass
 MSG_CONFIG = 0x01
 MSG_VIDEO = 0x02
 MSG_JPEG = 0x03
+MSG_HEVC = 0x04
 
 FLAG_KEYFRAME = 0x01
 FLAG_CODEC_CONFIG = 0x02
@@ -61,7 +62,7 @@ CODEC_ID_JPEG = 0x006a7067
 
 def encode_frame(msg_type: int, flags: int, pts_us: int, payload: bytes) -> bytes:
     """按 10 字节大端头封装一帧。"""
-    if msg_type not in (MSG_CONFIG, MSG_VIDEO, MSG_JPEG):
+    if msg_type not in (MSG_CONFIG, MSG_VIDEO, MSG_JPEG, MSG_HEVC):
         raise ValueError(f"非法 msgType: {msg_type}")
     return struct.pack(FRAME_HEADER_FMT, msg_type & 0xFF, flags & 0xFF, pts_us & 0xFFFFFFFFFFFFFFFF) + payload
 
@@ -145,6 +146,65 @@ def avc_codec_string(annexb_payload: bytes, default: str = "avc1.42001E") -> str
                 constraints = data[nal_start + 2]
                 level = data[nal_start + 3]
                 return f"avc1.{profile:02X}{constraints:02X}{level:02X}"
+        start = data.find(b"\x00\x00\x01", nal_start)
+    return default
+
+
+def _strip_emulation_prevention(data: bytes, limit: int = 24) -> bytes:
+    """去除 Annex-B RBSP 中的防竞争字节 ``00 00 03``（仅解析前 ``limit`` 字节即可覆盖 SPS 头部）。"""
+    out = bytearray()
+    i = 0
+    total = len(data)
+    while i < total and len(out) < limit:
+        if i + 2 < total and data[i] == 0 and data[i + 1] == 0 and data[i + 2] == 3:
+            out.append(0)
+            out.append(0)
+            i += 3
+            continue
+        out.append(data[i])
+        i += 1
+    return bytes(out)
+
+
+def _reverse_u32_bits(value: int) -> int:
+    rev = 0
+    for bit in range(32):
+        if (value >> bit) & 1:
+            rev |= 1 << (31 - bit)
+    return rev
+
+
+def hevc_codec_string(annexb_payload: bytes, default: str = "hev1.1.6.L120.90") -> str:
+    """从 HEVC Annex-B 的 SPS（NAL type 33）提取 RFC 6381 ``hev1.*`` codec 串。"""
+    data = annexb_payload or b""
+    start = data.find(b"\x00\x00\x01")
+    while start != -1:
+        nal_start = start + 3
+        if nal_start + 2 < len(data):
+            nal_type = (data[nal_start] >> 1) & 0x3F
+            if nal_type == 33:
+                next_sc = data.find(b"\x00\x00\x01", nal_start + 2)
+                nal_end = next_sc if next_sc != -1 else len(data)
+                if nal_end > nal_start + 2 and data[nal_end - 1] == 0:
+                    nal_end -= 1
+                rbsp = _strip_emulation_prevention(data[nal_start + 2 : nal_end], limit=16)
+                # rbsp[0]: vps_id(4) + max_sub_layers_minus1(3) + temporal_id_nesting_flag(1)
+                # rbsp[1..12]: profile_tier_level(12 字节)
+                if len(rbsp) >= 13:
+                    p0 = rbsp[1]
+                    profile_space = (p0 >> 6) & 0x03
+                    tier_flag = (p0 >> 5) & 0x01
+                    profile_idc = p0 & 0x1F
+                    space_str = ("", "A", "B", "C")[profile_space]
+                    compat_raw = int.from_bytes(rbsp[2:6], "big")
+                    compat_rev = _reverse_u32_bits(compat_raw)
+                    tier_char = "H" if tier_flag else "L"
+                    level_idc = rbsp[12]
+                    constraints = list(rbsp[6:12])
+                    while len(constraints) > 1 and constraints[-1] == 0:
+                        constraints.pop()
+                    constraint_str = ".".join(f"{b:X}" for b in constraints)
+                    return f"hev1.{space_str}{profile_idc}.{compat_rev:X}.{tier_char}{level_idc}.{constraint_str}"
         start = data.find(b"\x00\x00\x01", nal_start)
     return default
 

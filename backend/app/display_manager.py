@@ -16,6 +16,7 @@ import io
 import json
 import logging
 import os
+import re
 import secrets
 import shlex
 import sys
@@ -30,11 +31,18 @@ from typing import Any
 from .adb import hidden_subprocess_kwargs
 from .config import Settings, _bundle_dirs
 from .display_capture import (
+    PREFERRED_H264_ENCODERS,
+    PREFERRED_HEVC_ENCODERS,
     SUPPORTED_CAPTURE_MODES,
+    SUPPORTED_CHROMA_MODES,
     SUPPORTED_ENCODERS,
+    SUPPORTED_SHARPEN_MODES,
+    SUPPORTED_VIDEO_CODECS,
     AnnexBSplitter,
     build_ffmpeg_capture_cmd,
     compute_output_size,
+    encoder_codec,
+    encoder_supports_444,
     find_ffmpeg,
     probe_encoders,
 )
@@ -44,10 +52,12 @@ from .scrcpy_protocol import (
     FLAG_CODEC_CONFIG,
     FLAG_KEYFRAME,
     MSG_CONFIG,
+    MSG_HEVC,
     MSG_JPEG,
     MSG_VIDEO,
     avc_codec_string,
     encode_frame,
+    hevc_codec_string,
 )
 
 logger = logging.getLogger(__name__)
@@ -62,6 +72,8 @@ _MAX_MAX_WIDTH = 7680
 AUTO_VIRTUAL_MONITOR_ID = "auto-virtual"
 _VIRTUAL_MOUNT_TIMEOUT_SEC = 3.5
 _VIRTUAL_MOUNT_POLL_SEC = 0.2
+_BUNDLED_DISPLAY_APK_VERSION_CODE = 5
+_APK_VERSION_CODE_RE = re.compile(r"\bversionCode=(\d+)\b")
 
 
 @dataclass(slots=True)
@@ -77,10 +89,17 @@ class DisplaySessionConfig:
     capture_mode: str = "auto"
     touch_enabled: bool = True
     auto_manage_virtual: bool | None = None
+    video_codec: str = "h264"
+    chroma: str = "420"
+    sharpen: str = "off"
 
 
-def _extract_sps_pps_nals(annexb_payload: bytes) -> bytes:
-    """从 H.264 Annex-B 载荷中提取 SPS(7) 与 PPS(8) NAL 单元（保留起始码）。"""
+def _extract_sps_pps_nals(annexb_payload: bytes, *, codec: str = "h264") -> bytes:
+    """从 H.264 / HEVC Annex-B 载荷中提取参数集 NAL 单元（保留起始码）。
+
+    - H.264: SPS(7) / PPS(8)
+    - HEVC:  VPS(32) / SPS(33) / PPS(34)
+    """
     data = annexb_payload or b""
     starts: list[tuple[int, int]] = []
     pos = 0
@@ -97,13 +116,19 @@ def _extract_sps_pps_nals(annexb_payload: bytes) -> bytes:
         pos = idx + 3
         min_start = pos
 
+    is_hevc = codec == "hevc"
     parts: list[bytes] = []
     for i, (sc_pos, sc_len) in enumerate(starts):
         end_pos = starts[i + 1][0] if i + 1 < len(starts) else total
         if sc_pos + sc_len < end_pos:
-            nal_type = data[sc_pos + sc_len] & 0x1F
-            if nal_type in (7, 8):
-                parts.append(data[sc_pos:end_pos])
+            if is_hevc:
+                nal_type = (data[sc_pos + sc_len] >> 1) & 0x3F
+                if nal_type in (32, 33, 34):
+                    parts.append(data[sc_pos:end_pos])
+            else:
+                nal_type = data[sc_pos + sc_len] & 0x1F
+                if nal_type in (7, 8):
+                    parts.append(data[sc_pos:end_pos])
     return b"".join(parts)
 
 
@@ -188,22 +213,24 @@ class DisplayHub:
         pts_us: int,
         keyframe: bool,
         codec_config: bool,
+        codec: str = "h264",
     ) -> bytes:
+        msg_type = MSG_HEVC if codec == "hevc" else MSG_VIDEO
         flags = 0
         if keyframe:
             flags |= FLAG_KEYFRAME
         if codec_config:
             flags |= FLAG_CODEC_CONFIG
-            extracted = _extract_sps_pps_nals(payload)
+            extracted = _extract_sps_pps_nals(payload, codec=codec)
             if extracted:
                 self._sps_pps_nals = extracted
-        frame = encode_frame(MSG_VIDEO, flags, pts_us, payload)
+        frame = encode_frame(msg_type, flags, pts_us, payload)
         if keyframe and codec_config:
             self._keyframe_frame = frame
         elif keyframe and self._sps_pps_nals:
-            # 编码器后续 IDR 未重复 SPS/PPS 时，为晚加入/重连订阅者补齐最新完整关键帧
+            # 编码器后续 IDR 未重复参数集时，为晚加入/重连订阅者补齐最新完整关键帧
             self._keyframe_frame = encode_frame(
-                MSG_VIDEO,
+                msg_type,
                 FLAG_KEYFRAME | FLAG_CODEC_CONFIG,
                 pts_us,
                 self._sps_pps_nals + payload,
@@ -405,6 +432,11 @@ class ExtendDisplayManager:
         self._encoder_used: str = ""
         self._capture_mode_requested: str = "auto"
         self._capture_used: str = ""
+        self._video_codec_requested: str = "h264"
+        self._video_codec_used: str = "h264"
+        self._chroma_requested: str = "420"
+        self._chroma_used: str = "420"
+        self._sharpen: str = "off"
         self._touch_enabled: bool = True
         self._last_error: str = ""
         self._codec_string: str = "avc1.42001E"
@@ -420,6 +452,9 @@ class ExtendDisplayManager:
         self._auto_start_bit_rate: int = 20_000_000
         self._auto_start_encoder: str = "auto"
         self._auto_start_capture_mode: str = "auto"
+        self._auto_start_video_codec: str = "h264"
+        self._auto_start_chroma: str = "420"
+        self._auto_start_sharpen: str = "off"
         self._auto_start_touch_enabled: bool = True
 
         self._known_online_serials: set[str] = set()
@@ -463,6 +498,13 @@ class ExtendDisplayManager:
                 raw["captureMode"] == "auto" or raw["captureMode"] in SUPPORTED_CAPTURE_MODES
             ):
                 self._auto_start_capture_mode = raw["captureMode"]
+            if isinstance(raw.get("videoCodec"), str) and raw["videoCodec"] in SUPPORTED_VIDEO_CODECS:
+                self._auto_start_video_codec = raw["videoCodec"]
+            if isinstance(raw.get("chroma"), str) and raw["chroma"] in SUPPORTED_CHROMA_MODES:
+                self._auto_start_chroma = raw["chroma"]
+            if isinstance(raw.get("sharpen"), str) and raw["sharpen"] in SUPPORTED_SHARPEN_MODES:
+                self._auto_start_sharpen = raw["sharpen"]
+                self._sharpen = raw["sharpen"]
             if "touchEnabled" in raw:
                 self._auto_start_touch_enabled = bool(raw["touchEnabled"])
         except Exception as exc:
@@ -481,6 +523,9 @@ class ExtendDisplayManager:
             "bitRate": self._auto_start_bit_rate,
             "encoder": self._auto_start_encoder,
             "captureMode": self._auto_start_capture_mode,
+            "videoCodec": self._auto_start_video_codec,
+            "chroma": self._auto_start_chroma,
+            "sharpen": self._auto_start_sharpen,
             "touchEnabled": self._auto_start_touch_enabled,
         }
         try:
@@ -501,6 +546,9 @@ class ExtendDisplayManager:
             "bitRate": self._auto_start_bit_rate,
             "encoder": self._auto_start_encoder,
             "captureMode": self._auto_start_capture_mode,
+            "videoCodec": self._auto_start_video_codec,
+            "chroma": self._auto_start_chroma,
+            "sharpen": self._auto_start_sharpen,
             "touchEnabled": self._auto_start_touch_enabled,
         }
 
@@ -515,6 +563,9 @@ class ExtendDisplayManager:
         bit_rate: int | None = None,
         encoder: str | None = None,
         capture_mode: str | None = None,
+        video_codec: str | None = None,
+        chroma: str | None = None,
+        sharpen: str | None = None,
         touch_enabled: bool | None = None,
     ) -> dict[str, Any]:
         """更新「插上常用平板自动开启有线副屏」配置并落盘保存。"""
@@ -538,6 +589,18 @@ class ExtendDisplayManager:
             if capture_mode != "auto" and capture_mode not in SUPPORTED_CAPTURE_MODES:
                 raise ApiError(ErrorCode.BAD_REQUEST, f"不支持的抓屏模式：{capture_mode}")
             self._auto_start_capture_mode = capture_mode
+        if video_codec is not None:
+            if video_codec not in SUPPORTED_VIDEO_CODECS:
+                raise ApiError(ErrorCode.BAD_REQUEST, f"不支持的视频编码格式：{video_codec}")
+            self._auto_start_video_codec = video_codec
+        if chroma is not None:
+            if chroma not in SUPPORTED_CHROMA_MODES:
+                raise ApiError(ErrorCode.BAD_REQUEST, f"不支持的色彩采样模式：{chroma}")
+            self._auto_start_chroma = chroma
+        if sharpen is not None:
+            if sharpen not in SUPPORTED_SHARPEN_MODES:
+                raise ApiError(ErrorCode.BAD_REQUEST, f"不支持的文字锐化档位：{sharpen}")
+            self._auto_start_sharpen = sharpen
         if touch_enabled is not None:
             self._auto_start_touch_enabled = bool(touch_enabled)
         if open_tablet is not None:
@@ -557,17 +620,29 @@ class ExtendDisplayManager:
         if self._ffmpeg_path and not self.settings.mock:
             with contextlib.suppress(Exception):
                 await probe_encoders(self._ffmpeg_path)
-        # 记录启动时已在线的设备，确保即插即用只在「离线 → 上线」的新插入边沿触发
-        if self._device_monitor is not None:
-            with contextlib.suppress(Exception):
-                for item in self._device_monitor.device_list():
-                    if isinstance(item, dict) and item.get("usbState") == "device" and item.get("serial"):
-                        self._known_online_serials.add(str(item["serial"]).strip())
         if self._bus is not None and self._device_watch_task is None:
             self._bus_queue = self._bus.subscribe()
             self._device_watch_task = asyncio.create_task(
                 self._watch_device_events(),
                 name="display-device-watch",
+            )
+        # 同步启动时已在线的设备；若常用副屏平板已经插着且已开启即插即用，延迟等待 HTTP 就绪后自动开启
+        if self._device_monitor is not None:
+            with contextlib.suppress(Exception):
+                for item in self._device_monitor.device_list():
+                    if isinstance(item, dict) and item.get("usbState") == "device" and item.get("serial"):
+                        serial = str(item["serial"]).strip()
+                        self._known_online_serials.add(serial)
+        if (
+            self._auto_start_on_plug
+            and self._auto_start_serial
+            and self._auto_start_serial in self._known_online_serials
+            and not self._active
+            and (self._auto_start_task is None or self._auto_start_task.done())
+        ):
+            self._auto_start_task = asyncio.create_task(
+                self._trigger_auto_start_for_device(self._auto_start_serial, startup_delay=1.2),
+                name=f"display-autostart-{self._auto_start_serial}",
             )
 
     async def stop(self) -> None:
@@ -642,11 +717,11 @@ class ExtendDisplayManager:
         except asyncio.CancelledError:
             raise
 
-    async def _trigger_auto_start_for_device(self, serial: str) -> None:
-        """延迟防抖后自动为刚插入的常用平板展开虚拟副屏、推流并唤起全屏端。"""
+    async def _trigger_auto_start_for_device(self, serial: str, *, startup_delay: float = 0.6) -> None:
+        """延迟防抖后自动为常用平板展开虚拟副屏、推流并唤起全屏端。"""
         try:
-            if not self.settings.mock:
-                await asyncio.sleep(0.6)
+            if not self.settings.mock and startup_delay > 0:
+                await asyncio.sleep(startup_delay)
             if (
                 not self._auto_start_on_plug
                 or serial != self._auto_start_serial
@@ -684,6 +759,9 @@ class ExtendDisplayManager:
                 capture_mode=self._auto_start_capture_mode,
                 touch_enabled=self._auto_start_touch_enabled,
                 auto_manage_virtual=self._auto_manage_virtual_display,
+                video_codec=self._auto_start_video_codec,
+                chroma=self._auto_start_chroma,
+                sharpen=self._auto_start_sharpen,
             )
             await self.start_session(cfg, server_port=self._server_port or int(self.settings.port))
             if self._auto_start_open_tablet:
@@ -812,6 +890,11 @@ class ExtendDisplayManager:
             "encoderUsed": self._encoder_used,
             "captureMode": self._capture_mode_requested,
             "captureUsed": self._capture_used,
+            "videoCodec": self._video_codec_requested,
+            "videoCodecUsed": self._video_codec_used,
+            "chroma": self._chroma_requested,
+            "chromaUsed": self._chroma_used,
+            "sharpen": self._sharpen,
             "touchEnabled": self._touch_enabled,
             "clients": self._hub.subscriber_count(),
             "lastError": self._last_error,
@@ -832,6 +915,12 @@ class ExtendDisplayManager:
             raise ApiError(ErrorCode.BAD_REQUEST, f"不支持的编码器：{config.encoder}")
         if config.capture_mode != "auto" and config.capture_mode not in SUPPORTED_CAPTURE_MODES:
             raise ApiError(ErrorCode.BAD_REQUEST, f"不支持的抓屏模式：{config.capture_mode}")
+        if config.video_codec not in SUPPORTED_VIDEO_CODECS:
+            raise ApiError(ErrorCode.BAD_REQUEST, f"不支持的视频编码格式：{config.video_codec}")
+        if config.chroma not in SUPPORTED_CHROMA_MODES:
+            raise ApiError(ErrorCode.BAD_REQUEST, f"不支持的色彩采样模式：{config.chroma}")
+        if config.sharpen not in SUPPORTED_SHARPEN_MODES:
+            raise ApiError(ErrorCode.BAD_REQUEST, f"不支持的文字锐化档位：{config.sharpen}")
         if not (1 <= int(server_port) <= 65535):
             raise ApiError(ErrorCode.BAD_REQUEST, f"非法服务端口：{server_port}")
 
@@ -885,6 +974,8 @@ class ExtendDisplayManager:
 
             ffmpeg_path: str | None = None
             encoder_used = "mock-jpeg"
+            video_codec_used = config.video_codec
+            chroma_used = config.chroma
             available_encoders: list[str] = []
             if not self.settings.mock:
                 ffmpeg_path = self._resolve_ffmpeg()
@@ -895,9 +986,22 @@ class ExtendDisplayManager:
                     )
                 available_encoders = await probe_encoders(ffmpeg_path)
                 if config.encoder == "auto":
-                    encoder_used = available_encoders[0] if available_encoders else "libx264"
+                    preferred_family = (
+                        PREFERRED_HEVC_ENCODERS if config.video_codec == "hevc" else PREFERRED_H264_ENCODERS
+                    )
+                    matched = [enc for enc in preferred_family if enc in available_encoders]
+                    if matched:
+                        encoder_used = matched[0]
+                    elif config.video_codec == "hevc":
+                        # 若当前 FFmpeg 无任何 HEVC 编码器，自动回退到 H.264
+                        h264_matched = [enc for enc in PREFERRED_H264_ENCODERS if enc in available_encoders]
+                        encoder_used = h264_matched[0] if h264_matched else "libx264"
+                    else:
+                        encoder_used = available_encoders[0] if available_encoders else "libx264"
                 else:
                     encoder_used = config.encoder
+                video_codec_used = encoder_codec(encoder_used)
+                chroma_used = "444" if (config.chroma == "444" and encoder_supports_444(encoder_used)) else "420"
 
             reverse_active = False
             reverse_port: int | None = int(server_port)
@@ -929,9 +1033,14 @@ class ExtendDisplayManager:
             self._capture_used = "mock" if self.settings.mock else (
                 "ddagrab" if config.capture_mode == "auto" else config.capture_mode
             )
+            self._video_codec_requested = config.video_codec
+            self._video_codec_used = video_codec_used
+            self._chroma_requested = config.chroma
+            self._chroma_used = chroma_used
+            self._sharpen = config.sharpen
             self._touch_enabled = bool(config.touch_enabled)
             self._last_error = ""
-            self._codec_string = "avc1.42001E"
+            self._codec_string = "hev1.1.6.L120.90" if video_codec_used == "hevc" else "avc1.42001E"
 
             self._publish_current_config()
 
@@ -941,6 +1050,9 @@ class ExtendDisplayManager:
             self._auto_start_bit_rate = int(config.bit_rate)
             self._auto_start_encoder = config.encoder
             self._auto_start_capture_mode = config.capture_mode
+            self._auto_start_video_codec = config.video_codec
+            self._auto_start_chroma = config.chroma
+            self._auto_start_sharpen = config.sharpen
             self._auto_start_touch_enabled = bool(config.touch_enabled)
             self._save_prefs()
 
@@ -953,7 +1065,10 @@ class ExtendDisplayManager:
                 assert ffmpeg_path is not None
                 modes = ["ddagrab", "gdigrab"] if config.capture_mode == "auto" else [config.capture_mode]
                 can_zero_copy = (
-                    encoder_used == "h264_nvenc"
+                    (
+                        (encoder_used == "h264_nvenc" and chroma_used == "420")
+                        or encoder_used == "hevc_nvenc"
+                    )
                     and out_w == int(target_monitor.width)
                     and out_h == int(target_monitor.height)
                 )
@@ -962,8 +1077,9 @@ class ExtendDisplayManager:
                     if mode == "ddagrab" and can_zero_copy:
                         attempts.append(("ddagrab", encoder_used, True))
                     attempts.append((mode, encoder_used, False))
-                if config.encoder == "auto" and encoder_used != "libx264" and "libx264" in available_encoders:
-                    attempts.append((modes[-1], "libx264", False))
+                sw_fallback = "libx265" if video_codec_used == "hevc" else "libx264"
+                if config.encoder == "auto" and encoder_used != sw_fallback and sw_fallback in available_encoders:
+                    attempts.append((modes[-1], sw_fallback, False))
                 self._capture_task = asyncio.create_task(
                     self._ffmpeg_capture_loop(
                         ffmpeg_path=ffmpeg_path,
@@ -971,6 +1087,7 @@ class ExtendDisplayManager:
                         fps=int(config.fps),
                         max_width=int(config.max_width),
                         bit_rate=int(config.bit_rate),
+                        chroma=chroma_used,
                         attempts=attempts,
                     ),
                     name=f"display-ffmpeg-{session_id}",
@@ -1021,6 +1138,8 @@ class ExtendDisplayManager:
         self._output_height = 0
         self._encoder_used = ""
         self._capture_used = ""
+        self._video_codec_used = "h264"
+        self._chroma_used = "420"
         self._last_error = ""
         self._codec_string = "avc1.42001E"
         self._hub.reset()
@@ -1102,17 +1221,56 @@ class ExtendDisplayManager:
         quoted_tablet_url = shlex.quote(self._tablet_url)
 
         app_installed = False
+        installed_version_code = 0
         with contextlib.suppress(Exception):
             pm_res = await self.adb.run(["shell", "pm", "path", app_pkg], serial=target_serial, timeout=8.0)
             app_installed = pm_res.returncode == 0 and "package:" in pm_res.text
 
-        if not app_installed:
-            apk = self._find_display_apk()
-            if apk is not None:
-                logger.info("平板 %s 尚未安装 %s，尝试自动安装内置全屏端：%s", target_serial, app_pkg, apk)
-                with contextlib.suppress(Exception):
-                    inst = await self.adb.run(["install", "-r", str(apk)], serial=target_serial, timeout=30.0)
-                    app_installed = inst.returncode == 0
+        apk = self._find_display_apk()
+        if app_installed and apk is not None:
+            with contextlib.suppress(Exception):
+                dump_res = await self.adb.run(
+                    ["shell", "dumpsys", "package", app_pkg],
+                    serial=target_serial,
+                    timeout=8.0,
+                )
+                if dump_res.returncode == 0:
+                    match = _APK_VERSION_CODE_RE.search(dump_res.text)
+                    if match:
+                        installed_version_code = int(match.group(1))
+
+        needs_upgrade = (
+            app_installed
+            and apk is not None
+            and installed_version_code > 0
+            and installed_version_code < _BUNDLED_DISPLAY_APK_VERSION_CODE
+        )
+        if (not app_installed or needs_upgrade) and apk is not None:
+            action_label = "自动升级" if needs_upgrade else "自动安装"
+            logger.info(
+                "平板 %s %s内置全屏端 %s（当前 versionCode=%s -> 目标 %s）：%s",
+                target_serial,
+                action_label,
+                app_pkg,
+                installed_version_code,
+                _BUNDLED_DISPLAY_APK_VERSION_CODE,
+                apk,
+            )
+            with contextlib.suppress(Exception):
+                inst = await self.adb.run(["install", "-r", str(apk)], serial=target_serial, timeout=30.0)
+                if inst.returncode == 0:
+                    app_installed = True
+                elif needs_upgrade and "INCOMPATIBLE" in (inst.err_text + inst.text).upper():
+                    logger.info("检测到旧版 %s 签名不一致，卸载后重新安装新版", app_pkg)
+                    await self.adb.run(["uninstall", app_pkg], serial=target_serial, timeout=15.0)
+                    reinst = await self.adb.run(["install", "-r", str(apk)], serial=target_serial, timeout=30.0)
+                    app_installed = reinst.returncode == 0
+
+        # 拉起前先唤醒平板并尝试划掉无密码锁屏，防止息屏状态下拉起 WebView 被系统后台拦截渲染进程
+        with contextlib.suppress(Exception):
+            await self.adb.run(["shell", "input", "keyevent", "224"], serial=target_serial, timeout=5.0)
+            await self.adb.run(["shell", "wm", "dismiss-keyguard"], serial=target_serial, timeout=5.0)
+            await asyncio.sleep(0.25)
 
         if app_installed:
             try:
@@ -1153,10 +1311,21 @@ class ExtendDisplayManager:
 
         return {"serial": target_serial, "url": self._tablet_url, "launched": True, "mode": "browser"}
 
-    # ---------------------------------------------------------------- 触控与鉴权
+    # ---------------------------------------------------------------- 触控、锐化与鉴权
     def set_touch_enabled(self, enabled: bool) -> dict[str, Any]:
         """运行时切换平板触控反控开关。"""
         self._touch_enabled = bool(enabled)
+        if self._active and self._monitor is not None:
+            self._publish_current_config()
+        return self.status()
+
+    def set_sharpen(self, sharpen: str) -> dict[str, Any]:
+        """运行时实时切换平板端 GPU 文字锐化档位（无需重启推流）。"""
+        if sharpen not in SUPPORTED_SHARPEN_MODES:
+            raise ApiError(ErrorCode.BAD_REQUEST, f"不支持的文字锐化档位：{sharpen}")
+        self._sharpen = sharpen
+        self._auto_start_sharpen = sharpen
+        self._save_prefs()
         if self._active and self._monitor is not None:
             self._publish_current_config()
         return self.status()
@@ -1204,6 +1373,9 @@ class ExtendDisplayManager:
                 "width": self._output_width,
                 "height": self._output_height,
                 "codec": self._codec_string,
+                "videoCodec": self._video_codec_used,
+                "chroma": self._chroma_used,
+                "sharpen": self._sharpen,
                 "monitorId": self._monitor.id,
                 "fps": self._target_fps,
                 "touchEnabled": self._touch_enabled,
@@ -1246,6 +1418,7 @@ class ExtendDisplayManager:
         max_width: int,
         bit_rate: int,
         attempts: list[tuple[str, str, bool]],
+        chroma: str = "420",
     ) -> None:
         """FFmpeg 抓屏与 Annex-B 推流循环，支持 ddagrab 零拷贝 → hwdownload → gdigrab 自动降级。"""
         start_ns = time.monotonic_ns()
@@ -1254,7 +1427,11 @@ class ExtendDisplayManager:
             if self._stop_event.is_set():
                 return
 
+            active_codec = encoder_codec(encoder)
+            active_chroma = "444" if (chroma == "444" and encoder_supports_444(encoder)) else "420"
             self._encoder_used = encoder
+            self._video_codec_used = active_codec
+            self._chroma_used = active_chroma
             self._capture_used = "ddagrab-gpu" if (capture_mode == "ddagrab" and zero_copy) else capture_mode
             cmd = build_ffmpeg_capture_cmd(
                 ffmpeg_path,
@@ -1265,8 +1442,16 @@ class ExtendDisplayManager:
                 encoder=encoder,
                 capture_mode=capture_mode,
                 zero_copy=zero_copy,
+                chroma=active_chroma,
             )
-            logger.info("启动扩展副屏采集（%s / %s）：%s", self._capture_used, encoder, " ".join(cmd))
+            logger.info(
+                "启动扩展副屏采集（%s / %s / %s / %s）：%s",
+                self._capture_used,
+                encoder,
+                active_codec,
+                active_chroma,
+                " ".join(cmd),
+            )
 
             attempt_start = time.monotonic()
             frames_emitted = 0
@@ -1286,7 +1471,7 @@ class ExtendDisplayManager:
                 return
 
             self._process = proc
-            splitter = AnnexBSplitter()
+            splitter = AnnexBSplitter(codec=active_codec)
 
             async def _drain_stderr() -> None:
                 assert proc.stderr is not None
@@ -1388,8 +1573,13 @@ class ExtendDisplayManager:
         has_sps_pps: bool,
         start_ns: int,
     ) -> None:
+        codec = self._video_codec_used or "h264"
         if has_sps_pps:
-            detected = avc_codec_string(au_bytes, default=self._codec_string)
+            detected = (
+                hevc_codec_string(au_bytes, default=self._codec_string)
+                if codec == "hevc"
+                else avc_codec_string(au_bytes, default=self._codec_string)
+            )
             if detected != self._codec_string:
                 self._codec_string = detected
                 self._publish_current_config()
@@ -1399,6 +1589,7 @@ class ExtendDisplayManager:
             pts_us=pts_us,
             keyframe=is_keyframe,
             codec_config=has_sps_pps,
+            codec=codec,
         )
 
     @staticmethod

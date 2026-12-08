@@ -221,7 +221,7 @@ async def ws_monitor(websocket: WebSocket) -> None:
     except (WebSocketDisconnect, RuntimeError):
         pass
     except asyncio.CancelledError:
-        raise
+        pass
     except Exception as exc:  # pragma: no cover - 断线保护
         logger.debug("monitor websocket 结束：%s", exc)
     finally:
@@ -284,18 +284,43 @@ async def ws_stream(
 
     queue = ctx.streams.subscribe(serial)
     gate = _FpsGate(target_fps)
+
+    async def _watch_client_close() -> None:
+        try:
+            while True:
+                msg = await websocket.receive()
+                if msg.get("type") == "websocket.disconnect":
+                    return
+        except (WebSocketDisconnect, RuntimeError):
+            return
+
+    close_watcher = asyncio.create_task(_watch_client_close())
     try:
-        while True:
-            frame = await queue.get()
+        while not close_watcher.done():
+            get_task = asyncio.create_task(queue.get())
+            done, _pending = await asyncio.wait(
+                {get_task, close_watcher},
+                return_when=asyncio.FIRST_COMPLETED,
+            )
+            if close_watcher in done:
+                get_task.cancel()
+                with contextlib.suppress(asyncio.CancelledError, Exception):
+                    await get_task
+                break
+            frame = get_task.result()
             if gate.allow(frame):
                 await websocket.send_bytes(frame)
     except (WebSocketDisconnect, RuntimeError):
         pass
     except asyncio.CancelledError:
-        raise
+        # 优雅停机取消时静默收尾，不向日志打印冗长 ASGI 异常堆栈
+        pass
     except Exception as exc:  # pragma: no cover
         logger.debug("stream websocket 结束（%s）：%s", serial, exc)
     finally:
+        close_watcher.cancel()
+        with contextlib.suppress(asyncio.CancelledError, Exception):
+            await close_watcher
         ctx.streams.unsubscribe(serial, queue)
         ctx.scrcpy.schedule_idle_stop(serial)
 
@@ -331,7 +356,7 @@ async def ws_control(websocket: WebSocket, serial: str) -> None:
     except (WebSocketDisconnect, RuntimeError):
         pass
     except asyncio.CancelledError:
-        raise
+        pass
     except ValueError:
         with contextlib.suppress(RuntimeError):
             await websocket.send_json({"type": "error", "code": 1400, "message": "消息不是合法 JSON"})

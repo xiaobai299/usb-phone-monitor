@@ -10,7 +10,16 @@ export type DisplayStreamStatus =
   | 'error'
 
 /** 当前实际渲染管线类型 */
-export type DisplayRenderMode = 'h264' | 'jpeg' | 'none'
+export type DisplayRenderMode = 'h264' | 'hevc' | 'jpeg' | 'none'
+
+/** 视频编码格式 */
+export type VideoCodecMode = 'h264' | 'hevc'
+
+/** 色彩采样模式 */
+export type ChromaMode = '420' | '444'
+
+/** 平板端 GPU 文字锐化档位 */
+export type SharpenMode = 'off' | 'mild' | 'strong'
 
 /** 画面拟合模式：contain（等比完整）或 cover（铺满裁切） */
 export type FitMode = 'contain' | 'cover'
@@ -29,6 +38,9 @@ export interface DisplayConfigFrame {
   width: number
   height: number
   codec: string
+  videoCodec?: VideoCodecMode
+  chroma?: ChromaMode
+  sharpen?: SharpenMode
   monitorId: string
   fps: number
   touchEnabled: boolean
@@ -100,6 +112,12 @@ export interface DisplaySetTouchMessage {
   enabled: boolean
 }
 
+/** 客户端 -> 服务端：双向同步文字锐化档位 */
+export interface DisplaySetSharpenMessage {
+  type: 'set_sharpen'
+  sharpen: SharpenMode
+}
+
 /** 客户端 -> 服务端：从平板一键停止副屏会话并收起电脑虚拟副屏 */
 export interface DisplayDisconnectSessionMessage {
   type: 'disconnect_session'
@@ -113,6 +131,7 @@ export type DisplayInputClientMessage =
   | DisplayShortcutMessage
   | DisplayTextMessage
   | DisplaySetTouchMessage
+  | DisplaySetSharpenMessage
   | DisplayDisconnectSessionMessage
 
 /** 服务端 -> 客户端：心跳回执 */
@@ -131,6 +150,7 @@ export interface DisplayAckMessage {
 export interface DisplayStatusMessage {
   type: 'status'
   touchEnabled: boolean
+  sharpen?: SharpenMode
   monitorId?: string
 }
 
@@ -163,12 +183,17 @@ export interface DisplayStreamApi {
   targetFps: number | null
   resolution: DisplayResolution | null
   codec: string | null
+  videoCodec: VideoCodecMode
+  chroma: ChromaMode
+  sharpen: SharpenMode
+  gpuSharpenReady: boolean
   monitorId: string | null
   renderMode: DisplayRenderMode
   rttMs: number | null
   touchEnabled: boolean
   error: string | null
   reconnect: () => void
+  setSharpenMode: (mode: SharpenMode) => void
   sendPointer: (
     action: PointerAction,
     x: number,

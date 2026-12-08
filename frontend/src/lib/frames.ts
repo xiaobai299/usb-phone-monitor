@@ -1,8 +1,9 @@
-/** docs/PROTOCOL.md 3.2 节：10 字节大端头二进制帧解析与 H.264 工具 */
+/** docs/PROTOCOL.md 3.2 节：10 字节大端头二进制帧解析与 H.264 / H.265 (HEVC) 工具 */
 
 export const MSG_CONFIG = 0x01
 export const MSG_H264 = 0x02
 export const MSG_JPEG = 0x03
+export const MSG_HEVC = 0x04
 
 export const FLAG_KEYFRAME = 0x01
 export const FLAG_CODEC_CONFIG = 0x02
@@ -141,3 +142,85 @@ export function nalUnitType(nal: Uint8Array): number {
 export const NAL_SPS = 7
 export const NAL_PPS = 8
 export const NAL_IDR = 5
+
+export const HEVC_NAL_VPS = 32
+export const HEVC_NAL_SPS = 33
+export const HEVC_NAL_PPS = 34
+
+export function hevcNalUnitType(nal: Uint8Array): number {
+  return ((nal[0] ?? 0) >> 1) & 0x3f
+}
+
+export function isHevcIrapNal(nalType: number): boolean {
+  return nalType >= 16 && nalType <= 21
+}
+
+export function isHevcVclNal(nalType: number): boolean {
+  return nalType >= 0 && nalType <= 31
+}
+
+/** 将 NAL 列表按 4 字节起始码拼回 Annex-B 码流 */
+export function nalsToAnnexB(nals: Uint8Array[]): Uint8Array {
+  let total = 0
+  for (const nal of nals) total += 4 + nal.length
+  const out = new Uint8Array(total)
+  let offset = 0
+  for (const nal of nals) {
+    out[offset] = 0
+    out[offset + 1] = 0
+    out[offset + 2] = 0
+    out[offset + 3] = 1
+    offset += 4
+    out.set(nal, offset)
+    offset += nal.length
+  }
+  return out
+}
+
+function stripEmulationPrevention(data: Uint8Array, limit = 16): Uint8Array {
+  const out: number[] = []
+  let i = 0
+  while (i < data.length && out.length < limit) {
+    if (i + 2 < data.length && data[i] === 0 && data[i + 1] === 0 && data[i + 2] === 3) {
+      out.push(0, 0)
+      i += 3
+      continue
+    }
+    out.push(data[i])
+    i += 1
+  }
+  return new Uint8Array(out)
+}
+
+function reverseBits32(value: number): number {
+  let rev = 0
+  for (let bit = 0; bit < 32; bit += 1) {
+    if (((value >>> bit) & 1) !== 0) {
+      rev = (rev | (1 << (31 - bit))) >>> 0
+    }
+  }
+  return rev >>> 0
+}
+
+/** 从 HEVC SPS NAL（不含起始码）解析 RFC 6381 `hev1.*` codec 串 */
+export function codecFromHevcSps(sps: Uint8Array, fallback = 'hev1.1.6.L120.90'): string {
+  if (sps.length < 15) return fallback
+  const rbsp = stripEmulationPrevention(sps.subarray(2), 16)
+  if (rbsp.length < 13) return fallback
+  const p0 = rbsp[1]
+  const profileSpace = (p0 >> 6) & 0x03
+  const tierFlag = (p0 >> 5) & 0x01
+  const profileIdc = p0 & 0x1f
+  const spaceStr = ['', 'A', 'B', 'C'][profileSpace] ?? ''
+  const compatRaw =
+    (((rbsp[2] << 24) >>> 0) | (rbsp[3] << 16) | (rbsp[4] << 8) | rbsp[5]) >>> 0
+  const compatRev = reverseBits32(compatRaw)
+  const tierChar = tierFlag ? 'H' : 'L'
+  const levelIdc = rbsp[12]
+  const constraints: number[] = [rbsp[6], rbsp[7], rbsp[8], rbsp[9], rbsp[10], rbsp[11]]
+  while (constraints.length > 1 && constraints[constraints.length - 1] === 0) {
+    constraints.pop()
+  }
+  const constraintStr = constraints.map(b => b.toString(16).toUpperCase()).join('.')
+  return `hev1.${spaceStr}${profileIdc}.${compatRev.toString(16).toUpperCase()}.${tierChar}${levelIdc}.${constraintStr}`
+}

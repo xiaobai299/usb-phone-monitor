@@ -58,6 +58,9 @@ class StartDisplayBody(BaseModel):
     bitRate: int = Field(default=12_000_000, ge=1_000_000, le=50_000_000)
     encoder: str = Field(default="auto")
     captureMode: str = Field(default="auto")
+    videoCodec: str = Field(default="h264")
+    chroma: str = Field(default="420")
+    sharpen: str = Field(default="off")
     touchEnabled: bool = True
     autoManageVirtual: bool | None = None
 
@@ -68,6 +71,10 @@ class OpenTabletBody(BaseModel):
 
 class TouchToggleBody(BaseModel):
     enabled: bool
+
+
+class SharpenToggleBody(BaseModel):
+    sharpen: str = Field(default="off")
 
 
 class VirtualDisplayToggleBody(BaseModel):
@@ -87,6 +94,9 @@ class AutoStartBody(BaseModel):
     bitRate: int | None = Field(default=None, ge=1_000_000, le=50_000_000)
     encoder: str | None = None
     captureMode: str | None = None
+    videoCodec: str | None = None
+    chroma: str | None = None
+    sharpen: str | None = None
     touchEnabled: bool | None = None
 
 
@@ -106,6 +116,9 @@ async def display_start(request: Request, body: StartDisplayBody, ctx: Ctx) -> d
         bit_rate=body.bitRate,
         encoder=body.encoder,
         capture_mode=body.captureMode,
+        video_codec=body.videoCodec,
+        chroma=body.chroma,
+        sharpen=body.sharpen,
         touch_enabled=body.touchEnabled,
         auto_manage_virtual=body.autoManageVirtual,
     )
@@ -126,6 +139,11 @@ async def display_open_tablet(body: OpenTabletBody, ctx: Ctx) -> dict[str, Any]:
 @display_router.post("/api/display/touch")
 async def display_touch(body: TouchToggleBody, ctx: Ctx) -> dict[str, Any]:
     return ok(ctx.display.set_touch_enabled(body.enabled))
+
+
+@display_router.post("/api/display/sharpen")
+async def display_sharpen(body: SharpenToggleBody, ctx: Ctx) -> dict[str, Any]:
+    return ok(ctx.display.set_sharpen(body.sharpen))
 
 
 @display_router.post("/api/display/virtual-display")
@@ -150,6 +168,9 @@ async def display_auto_start(body: AutoStartBody, ctx: Ctx) -> dict[str, Any]:
             bit_rate=body.bitRate,
             encoder=body.encoder,
             capture_mode=body.captureMode,
+            video_codec=body.videoCodec,
+            chroma=body.chroma,
+            sharpen=body.sharpen,
             touch_enabled=body.touchEnabled,
         )
     )
@@ -197,10 +218,8 @@ async def ws_display_stream(websocket: WebSocket, token: str | None = Query(None
                     await websocket.close(code=1000, reason="session_stopped")
                 break
             await websocket.send_bytes(frame)
-    except (WebSocketDisconnect, RuntimeError):
+    except (WebSocketDisconnect, RuntimeError, asyncio.CancelledError):
         pass
-    except asyncio.CancelledError:
-        raise
     except Exception as exc:  # pragma: no cover - 断线保护
         logger.debug("display stream websocket 结束：%s", exc)
     finally:
@@ -223,6 +242,7 @@ async def ws_display_input(websocket: WebSocket, token: str | None = Query(None)
             {
                 "type": "status",
                 "touchEnabled": bool(status.get("touchEnabled", True)),
+                "sharpen": str(status.get("sharpen") or "off"),
                 "monitorId": str(monitor.get("id") or ""),
             }
         )
@@ -257,9 +277,25 @@ async def ws_display_input(websocket: WebSocket, token: str | None = Query(None)
                     {
                         "type": "status",
                         "touchEnabled": bool(updated.get("touchEnabled", True)),
+                        "sharpen": str(updated.get("sharpen") or "off"),
                         "monitorId": str(cur_mon.get("id") or ""),
                     }
                 )
+                continue
+            if msg_type == "set_sharpen":
+                try:
+                    updated = ctx.display.set_sharpen(str(message.get("sharpen") or "off"))
+                    cur_mon = updated.get("monitor") or {}
+                    await websocket.send_json(
+                        {
+                            "type": "status",
+                            "touchEnabled": bool(updated.get("touchEnabled", True)),
+                            "sharpen": str(updated.get("sharpen") or "off"),
+                            "monitorId": str(cur_mon.get("id") or ""),
+                        }
+                    )
+                except ApiError as exc:
+                    await websocket.send_json({"type": "error", "code": exc.code, "message": exc.message})
                 continue
             if msg_type == "disconnect_session":
                 await websocket.send_json({"type": "session_stopping", "ok": True})
@@ -270,10 +306,8 @@ async def ws_display_input(websocket: WebSocket, token: str | None = Query(None)
                 await websocket.send_json({"type": "ack", "ok": bool(res.get("ok")), "data": res})
             except ApiError as exc:
                 await websocket.send_json({"type": "error", "code": exc.code, "message": exc.message})
-    except (WebSocketDisconnect, RuntimeError):
+    except (WebSocketDisconnect, RuntimeError, asyncio.CancelledError):
         pass
-    except asyncio.CancelledError:
-        raise
     except ValueError:
         with contextlib.suppress(RuntimeError):
             await websocket.send_json({"type": "error", "code": ErrorCode.BAD_REQUEST, "message": "消息不是合法 JSON"})

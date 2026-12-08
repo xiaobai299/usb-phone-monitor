@@ -155,6 +155,12 @@ export const api = {
       body: JSON.stringify({ enabled }),
     }),
 
+  displaySharpen: (sharpen: 'off' | 'mild' | 'strong') =>
+    request<DisplaySessionStatus>('/api/display/sharpen', {
+      method: 'POST',
+      body: JSON.stringify({ sharpen }),
+    }),
+
   displayVirtualToggle: (active: boolean) =>
     request<VirtualDisplayToggleResult>('/api/display/virtual-display', {
       method: 'POST',

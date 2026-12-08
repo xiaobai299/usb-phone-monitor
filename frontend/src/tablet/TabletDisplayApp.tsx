@@ -11,8 +11,16 @@ import type {
   DisplayStreamStatus,
   FitMode,
   PointerButton,
+  SharpenMode,
   TouchMode,
 } from './types'
+
+const SHARPEN_ORDER: readonly SharpenMode[] = ['off', 'mild', 'strong']
+const SHARPEN_LABELS: Record<SharpenMode, string> = {
+  off: '锐化：关',
+  mild: '锐化：轻度',
+  strong: '锐化：强力',
+}
 
 const LONG_PRESS_MS = 550
 const MOVE_CANCEL_PX = 10
@@ -600,6 +608,20 @@ export function TabletDisplayApp() {
     })
   }, [scheduleToolbarAutoHide, showToast])
 
+  const cycleSharpenMode = useCallback(() => {
+    scheduleToolbarAutoHide()
+    const idx = SHARPEN_ORDER.indexOf(stream.sharpen)
+    const next = SHARPEN_ORDER[(idx + 1) % SHARPEN_ORDER.length]
+    stream.setSharpenMode(next)
+    const label =
+      next === 'off'
+        ? '已关闭文字锐化（原画输出）'
+        : next === 'mild'
+          ? '已开启轻度文字锐化（GPU CAS）'
+          : '已开启强力文字锐化（GPU CAS）'
+    showToast(label)
+  }, [scheduleToolbarAutoHide, stream, showToast])
+
   const handleReconnect = useCallback(() => {
     scheduleToolbarAutoHide()
     resetGesture(true)
@@ -905,11 +927,17 @@ export function TabletDisplayApp() {
     : '--'
   const latencyLabel = stream.rttMs !== null ? `${stream.rttMs} ms` : '-- ms'
   const renderBadge =
-    stream.renderMode === 'h264'
-      ? 'H.264'
-      : stream.renderMode === 'jpeg'
-        ? 'JPEG'
-        : '等待画面'
+    stream.renderMode === 'hevc'
+      ? stream.chroma === '444'
+        ? 'H.265 4:4:4'
+        : 'H.265'
+      : stream.renderMode === 'h264'
+        ? stream.chroma === '444'
+          ? 'H.264 4:4:4'
+          : 'H.264'
+        : stream.renderMode === 'jpeg'
+          ? 'JPEG'
+          : '等待画面'
 
   const browserDimOpacity =
     !hasNativeBrightness && brightness >= 0 ? Math.min(0.75, Math.max(0, 1 - brightness)) : 0
@@ -1026,7 +1054,7 @@ export function TabletDisplayApp() {
             </button>
           </div>
 
-          {/* 核心快捷操作：触控锁 + 软键盘 + 悬浮角标 + 画面比例 */}
+          {/* 核心快捷操作：触控锁 + 软键盘 + 文字锐化 + 画面比例 + FPS 角标 */}
           <div className="grid grid-cols-2 gap-1.5">
             <button
               type="button"
@@ -1053,6 +1081,28 @@ export function TabletDisplayApp() {
                 <path strokeLinecap="round" d="M6.5 9.5h.01M10 9.5h.01M13.5 9.5h.01M17 9.5h.01M7 14.5h10" />
               </svg>
               <span>软键盘打字</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={cycleSharpenMode}
+              title={
+                stream.gpuSharpenReady
+                  ? '实时切换平板 GPU CAS 文字锐化（免重启）'
+                  : '当前环境未启用 WebGL，锐化选项已同步记录'
+              }
+              className={`col-span-2 flex items-center justify-center gap-1.5 rounded-xl border px-2.5 py-2 font-medium transition ${
+                stream.sharpen !== 'off'
+                  ? 'border-cyan-400/50 bg-cyan-400/15 text-cyan-100'
+                  : 'border-white/10 bg-white/[0.04] text-slate-200 hover:border-cyan-400/40'
+              }`}
+            >
+              <span>文字清晰 · {SHARPEN_LABELS[stream.sharpen]}</span>
+              {stream.gpuSharpenReady && (
+                <span className="rounded bg-white/10 px-1 py-0.5 font-mono text-[9px] text-cyan-200">
+                  GPU CAS
+                </span>
+              )}
             </button>
 
             <button

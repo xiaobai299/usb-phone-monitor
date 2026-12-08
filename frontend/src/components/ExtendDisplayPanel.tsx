@@ -25,10 +25,18 @@ const VDD_PRESETS = [
 
 const ENCODER_LABELS: Record<string, string> = {
   auto: '自动（优先硬件编码）',
-  h264_nvenc: 'NVIDIA NVENC（推荐）',
-  h264_amf: 'AMD AMF 硬件编码',
-  h264_qsv: 'Intel QuickSync',
+  h264_nvenc: 'NVIDIA NVENC H.264（推荐）',
+  h264_amf: 'AMD AMF H.264',
+  h264_qsv: 'Intel QuickSync H.264',
   libx264: 'CPU libx264（通用兜底）',
+  hevc_nvenc: 'NVIDIA NVENC H.265（推荐）',
+  hevc_amf: 'AMD AMF H.265',
+  hevc_qsv: 'Intel QuickSync H.265',
+  libx265: 'CPU libx265（软件兜底）',
+}
+
+function isHevcEncoder(name: string): boolean {
+  return name.startsWith('hevc_') || name === 'libx265'
 }
 
 const DISPLAY_PREFS_KEY = 'uphone.display.prefs.v1'
@@ -41,6 +49,9 @@ interface StoredDisplayPrefs {
   bitRate?: number
   encoder?: string
   captureMode?: string
+  videoCodec?: 'h264' | 'hevc'
+  chroma?: '420' | '444'
+  sharpen?: 'off' | 'mild' | 'strong'
   touchEnabled?: boolean
   autoOpenTablet?: boolean
   autoManageVirtual?: boolean
@@ -118,6 +129,13 @@ export function ExtendDisplayPanel({
   const [bitRate, setBitRate] = useState(() => initialPrefs.bitRate ?? 20_000_000)
   const [encoder, setEncoder] = useState(() => initialPrefs.encoder ?? 'auto')
   const [captureMode, setCaptureMode] = useState(() => initialPrefs.captureMode ?? 'auto')
+  const [videoCodec, setVideoCodec] = useState<'h264' | 'hevc'>(
+    () => initialPrefs.videoCodec ?? 'hevc',
+  )
+  const [chroma, setChroma] = useState<'420' | '444'>(() => initialPrefs.chroma ?? '420')
+  const [sharpen, setSharpen] = useState<'off' | 'mild' | 'strong'>(
+    () => initialPrefs.sharpen ?? 'mild',
+  )
   const [touchEnabled, setTouchEnabled] = useState(() => initialPrefs.touchEnabled ?? true)
   const [autoOpenTablet, setAutoOpenTablet] = useState(() => initialPrefs.autoOpenTablet ?? true)
   const [autoManageVirtual, setAutoManageVirtual] = useState(
@@ -162,6 +180,16 @@ export function ExtendDisplayPanel({
       })
       if (data.session?.active) {
         setTouchEnabled(Boolean(data.session.touchEnabled))
+        if (
+          data.session.sharpen === 'off' ||
+          data.session.sharpen === 'mild' ||
+          data.session.sharpen === 'strong'
+        ) {
+          setSharpen(data.session.sharpen)
+        }
+        if (data.session.serial) {
+          setSelectedSerial(data.session.serial)
+        }
       }
       if (data.autoStart && !autoStartSynced) {
         setAutoStartEnabled(Boolean(data.autoStart.enabled))
@@ -198,6 +226,9 @@ export function ExtendDisplayPanel({
       bitRate,
       encoder,
       captureMode,
+      videoCodec,
+      chroma,
+      sharpen,
       touchEnabled,
       autoOpenTablet,
       autoManageVirtual,
@@ -209,6 +240,9 @@ export function ExtendDisplayPanel({
     bitRate,
     encoder,
     captureMode,
+    videoCodec,
+    chroma,
+    sharpen,
     touchEnabled,
     autoOpenTablet,
     autoManageVirtual,
@@ -221,23 +255,21 @@ export function ExtendDisplayPanel({
     })
   }, [backendOnline, autoManageVirtual])
 
+  // 仅同步帧率/码率/画质/触控等参数到后端；绝不因拔掉平板导致下拉框切到手机而静默改写 autoStartSerial！
   useEffect(() => {
-    if (!backendOnline || !autoStartSynced || !autoStartEnabled) return
-    const boundSerial = selectedSerial || autoStartSerial
-    if (!boundSerial) return
-    if (selectedSerial && selectedSerial !== autoStartSerial) {
-      setAutoStartSerial(selectedSerial)
-    }
+    if (!backendOnline || !autoStartSynced || !autoStartEnabled || !autoStartSerial) return
     void api
       .displayAutoStart({
         enabled: true,
-        serial: boundSerial,
         openTablet: autoOpenTablet,
         fps,
         maxWidth,
         bitRate,
         encoder,
         captureMode,
+        videoCodec,
+        chroma,
+        sharpen,
         touchEnabled,
       })
       .catch(() => {
@@ -247,7 +279,6 @@ export function ExtendDisplayPanel({
     backendOnline,
     autoStartSynced,
     autoStartEnabled,
-    selectedSerial,
     autoStartSerial,
     autoOpenTablet,
     fps,
@@ -255,6 +286,9 @@ export function ExtendDisplayPanel({
     bitRate,
     encoder,
     captureMode,
+    videoCodec,
+    chroma,
+    sharpen,
     touchEnabled,
   ])
 
@@ -286,6 +320,17 @@ export function ExtendDisplayPanel({
   const monitors = overview?.monitors ?? []
   const virtualDisplay = overview?.virtualDisplay ?? null
   const encoders = overview?.encoders ?? []
+  const hasHevcEncoder = encoders.some(isHevcEncoder)
+  const visibleEncoders = encoders.filter(item =>
+    videoCodec === 'hevc' ? isHevcEncoder(item) : !isHevcEncoder(item),
+  )
+
+  useEffect(() => {
+    if (encoders.length > 0 && !hasHevcEncoder && videoCodec === 'hevc') {
+      setVideoCodec('h264')
+      setEncoder('auto')
+    }
+  }, [encoders.length, hasHevcEncoder, videoCodec])
   const hasCollapsedVirtual = Boolean(
     virtualDisplay?.hasVirtualAdapter && !virtualDisplay?.hasActiveVirtualMonitor,
   )
@@ -305,6 +350,9 @@ export function ExtendDisplayPanel({
         bitRate,
         encoder,
         captureMode,
+        videoCodec,
+        chroma,
+        sharpen,
         touchEnabled,
         autoManageVirtual,
       })
@@ -411,7 +459,7 @@ export function ExtendDisplayPanel({
   }
 
   const handleToggleAutoStart = async (next: boolean) => {
-    const targetSerial = selectedSerial || autoStartSerial
+    const targetSerial = next ? (selectedSerial || autoStartSerial) : autoStartSerial
     if (next && !targetSerial) {
       setFeedback({
         ok: false,
@@ -426,13 +474,16 @@ export function ExtendDisplayPanel({
     try {
       const saved = await api.displayAutoStart({
         enabled: next,
-        serial: targetSerial || '',
+        ...(next && targetSerial ? { serial: targetSerial } : {}),
         openTablet: autoOpenTablet,
         fps,
         maxWidth,
         bitRate,
         encoder,
         captureMode,
+        videoCodec,
+        chroma,
+        sharpen,
         touchEnabled,
       })
       setAutoStartEnabled(saved.enabled)
@@ -441,11 +492,39 @@ export function ExtendDisplayPanel({
       setFeedback({
         ok: true,
         text: saved.enabled
-          ? `已开启即插即用：下次插上平板 ${saved.serial} 时将自动展开副屏、启动推流并拉起平板全屏`
+          ? `已开启即插即用（锁定平板 ${saved.serial}）：拔线不丢失绑定，下次插线或打开软件自动启动副屏`
           : '已关闭插线自动开启副屏',
       })
     } catch (err) {
       setAutoStartEnabled(!next)
+      setFeedback({ ok: false, text: errorMessage(err) })
+    }
+  }
+
+  const handleRebindAutoStartSerial = async () => {
+    if (!selectedSerial) return
+    try {
+      const saved = await api.displayAutoStart({
+        enabled: true,
+        serial: selectedSerial,
+        openTablet: autoOpenTablet,
+        fps,
+        maxWidth,
+        bitRate,
+        encoder,
+        captureMode,
+        videoCodec,
+        chroma,
+        sharpen,
+        touchEnabled,
+      })
+      setAutoStartEnabled(saved.enabled)
+      setAutoStartSerial(saved.serial)
+      setFeedback({
+        ok: true,
+        text: `已将即插即用绑定设备切换为 ${saved.serial}`,
+      })
+    } catch (err) {
       setFeedback({ ok: false, text: errorMessage(err) })
     }
   }
@@ -473,6 +552,37 @@ export function ExtendDisplayPanel({
     } finally {
       setBusy(null)
       void loadOverview(true)
+    }
+  }
+
+  const handleChangeVideoCodec = (next: 'h264' | 'hevc') => {
+    setVideoCodec(next)
+    // 切换编码族时把具体编码器复位为自动，避免混用 h264/hevc 编码器名
+    if (encoder !== 'auto') {
+      const encoderMatches = next === 'hevc' ? isHevcEncoder(encoder) : !isHevcEncoder(encoder)
+      if (!encoderMatches) {
+        setEncoder('auto')
+      }
+    }
+  }
+
+  const handleChangeSharpen = async (next: 'off' | 'mild' | 'strong') => {
+    setSharpen(next)
+    if (!session?.active) return
+    try {
+      const updated = await api.displaySharpen(next)
+      setOverview(prev => (prev ? { ...prev, session: updated } : prev))
+      setFeedback({
+        ok: true,
+        text:
+          next === 'off'
+            ? '已关闭平板文字锐化（实时生效）'
+            : next === 'mild'
+              ? '已切换为轻度文字锐化（实时生效，无需重启副屏）'
+              : '已切换为强力文字锐化（实时生效，无需重启副屏）',
+      })
+    } catch (err) {
+      setFeedback({ ok: false, text: errorMessage(err) })
     }
   }
 
@@ -546,6 +656,7 @@ export function ExtendDisplayPanel({
                 {session.fps.toFixed(0)} FPS · {session.outputResolution.width}×{session.outputResolution.height}
               </span>
               <span className="rounded-md border border-white/10 bg-white/[0.03] px-2.5 py-1 font-mono text-slate-300">
+                {(session.videoCodecUsed || 'h264').toUpperCase()} {session.chromaUsed || '420'} ·{' '}
                 {session.encoderUsed || '—'} / {session.captureUsed || '—'}
               </span>
               <span className="rounded-md border border-white/10 bg-white/[0.03] px-2.5 py-1 text-slate-300">
@@ -959,6 +1070,55 @@ export function ExtendDisplayPanel({
               </label>
 
               <label className="block">
+                <span className="text-[11px] text-slate-400">视频编码格式</span>
+                <select
+                  className="field mt-1 py-2 text-xs"
+                  value={videoCodec}
+                  onChange={event =>
+                    handleChangeVideoCodec(event.target.value === 'hevc' ? 'hevc' : 'h264')
+                  }
+                >
+                  <option value="hevc" disabled={encoders.length > 0 && !hasHevcEncoder}>
+                    H.265 / HEVC（推荐·同等码率文字更锐利）
+                  </option>
+                  <option value="h264">H.264 / AVC（极致兼容低延迟）</option>
+                </select>
+              </label>
+
+              <label className="block">
+                <span className="text-[11px] text-slate-400">色彩采样（清晰模式）</span>
+                <select
+                  className="field mt-1 py-2 text-xs"
+                  value={chroma}
+                  onChange={event => setChroma(event.target.value === '444' ? '444' : '420')}
+                >
+                  <option value="420">4:2:0 标准（全硬件 144Hz 推荐）</option>
+                  <option value="444">4:4:4 无损色度（红蓝小字清晰·实验）</option>
+                </select>
+              </label>
+
+              <label className="block">
+                <span className="text-[11px] text-slate-400">文字锐化（平板 GPU 实时）</span>
+                <select
+                  className="field mt-1 py-2 text-xs"
+                  value={sharpen}
+                  onChange={event =>
+                    void handleChangeSharpen(
+                      event.target.value === 'strong'
+                        ? 'strong'
+                        : event.target.value === 'mild'
+                          ? 'mild'
+                          : 'off',
+                    )
+                  }
+                >
+                  <option value="mild">轻度锐化（推荐·代码/网页清晰无白边）</option>
+                  <option value="strong">强力锐化（小字/表格高对比）</option>
+                  <option value="off">关闭（原画直出）</option>
+                </select>
+              </label>
+
+              <label className="block">
                 <span className="text-[11px] text-slate-400">硬件编码器</span>
                 <select
                   className="field mt-1 py-2 text-xs"
@@ -966,27 +1126,32 @@ export function ExtendDisplayPanel({
                   onChange={event => setEncoder(event.target.value)}
                 >
                   <option value="auto">{ENCODER_LABELS.auto}</option>
-                  {encoders.map(item => (
+                  {visibleEncoders.map(item => (
                     <option key={item} value={item}>
                       {ENCODER_LABELS[item] ?? item}
                     </option>
                   ))}
                 </select>
               </label>
+              <label className="block">
+                <span className="text-[11px] text-slate-400">抓屏引擎</span>
+                <select
+                  className="field mt-1 py-2 text-xs"
+                  value={captureMode}
+                  onChange={event => setCaptureMode(event.target.value)}
+                >
+                  <option value="auto">自动（优先 DXGI ddagrab）</option>
+                  <option value="ddagrab">DXGI ddagrab（GPU 零拷贝）</option>
+                  <option value="gdigrab">GDI gdigrab（兼容兜底）</option>
+                </select>
+              </label>
             </div>
 
-            <label className="block">
-              <span className="text-[11px] text-slate-400">抓屏引擎</span>
-              <select
-                className="field mt-1 py-2 text-xs"
-                value={captureMode}
-                onChange={event => setCaptureMode(event.target.value)}
-              >
-                <option value="auto">自动（优先 DXGI ddagrab，失败自动降级 gdigrab）</option>
-                <option value="ddagrab">DXGI ddagrab（GPU 零拷贝，推荐）</option>
-                <option value="gdigrab">GDI gdigrab（兼容兜底）</option>
-              </select>
-            </label>
+            {chroma === '444' && (
+              <p className="rounded-lg border border-amber-400/25 bg-amber-400/10 px-3 py-2 text-[11px] text-amber-200">
+                提示：4:4:4 模式可完整保留深色 IDE 中红/蓝色细字边缘，但多数 Android 硬件解码器仅加速 4:2:0；若平板提示不支持或高刷掉帧，建议切回「H.265 + 4:2:0 + 轻度文字锐化」以跑满真 144Hz。
+              </p>
+            )}
 
             {selectedMonitor && selectedMonitor.refreshHz > 0 && selectedMonitor.refreshHz < fps && (
               <p className="rounded-lg border border-cyan-400/25 bg-cyan-400/10 px-3 py-2 text-[11px] text-cyan-200">
@@ -1000,24 +1165,40 @@ export function ExtendDisplayPanel({
               </p>
             )}
 
-            <label className="flex items-center justify-between rounded-lg border border-white/10 bg-white/[0.02] px-3 py-2.5">
-              <div>
-                <p className="text-xs font-medium text-slate-200">
-                  插上常用平板时自动开启有线副屏（即插即用）
-                </p>
-                <p className="text-[10px] text-slate-500">
-                  {autoStartEnabled && (selectedSerial || autoStartSerial)
-                    ? `已绑定平板 ${selectedSerial || autoStartSerial}：插线自动展开副屏并推流，拔线自动收起回单屏。`
-                    : '记住当前选中的平板与帧率/码率，下次插上 USB 线零点击自动变身副屏。'}
-                </p>
-              </div>
-              <input
-                type="checkbox"
-                className="h-4 w-4 accent-cyan-400"
-                checked={autoStartEnabled}
-                onChange={event => void handleToggleAutoStart(event.target.checked)}
-              />
-            </label>
+            <div className="rounded-lg border border-white/10 bg-white/[0.02] px-3 py-2.5">
+              <label className="flex items-center justify-between gap-2">
+                <div>
+                  <p className="text-xs font-medium text-slate-200">
+                    插上常用平板时自动开启有线副屏（即插即用）
+                  </p>
+                  <p className="text-[10px] text-slate-500">
+                    {autoStartEnabled && autoStartSerial
+                      ? `已锁定绑定 ${autoStartSerial}：插线或打开软件时自动展开副屏并推流，拔线自动收起回单屏。`
+                      : '记住当前选中的平板与帧率/码率，插上 USB 线或打开软件自动变身副屏。'}
+                  </p>
+                </div>
+                <input
+                  type="checkbox"
+                  className="h-4 w-4 shrink-0 accent-cyan-400"
+                  checked={autoStartEnabled}
+                  onChange={event => void handleToggleAutoStart(event.target.checked)}
+                />
+              </label>
+              {autoStartEnabled && autoStartSerial && selectedSerial && selectedSerial !== autoStartSerial && (
+                <div className="mt-2 flex items-center justify-between gap-2 border-t border-white/10 pt-2 text-[10px] text-amber-200">
+                  <span>
+                    当前绑定仍是 <span className="font-mono">{autoStartSerial}</span>（未随下拉框变更）
+                  </span>
+                  <button
+                    type="button"
+                    className="btn shrink-0 px-2 py-0.5 text-[10px]"
+                    onClick={() => void handleRebindAutoStartSerial()}
+                  >
+                    改为绑定 {selectedSerial}
+                  </button>
+                </div>
+              )}
+            </div>
 
             <label className="flex items-center justify-between rounded-lg border border-white/10 bg-white/[0.02] px-3 py-2.5">
               <div>

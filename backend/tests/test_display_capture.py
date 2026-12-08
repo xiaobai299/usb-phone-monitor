@@ -1010,6 +1010,28 @@ def test_manager_auto_start_on_plug_prefs_persistence_and_before_start_hook(
 
         await mgr2.stop()
 
+        # 3) 先插着常用平板再打开软件（start() 时平板已在 monitor 中在线）-> 直接自动开启
+        class StubMonitorAlreadyOnline:
+            def device_list(self) -> list[dict[str, Any]]:
+                return [{"serial": "TAB_PLUG", "usbState": "device"}]
+
+        mgr3 = ExtendDisplayManager(
+            Settings(mock=True, port=18765),
+            fake_adb,
+            injector=StubInjector(),
+            bus=bus,
+            monitor=StubMonitorAlreadyOnline(),
+            prefs_path=prefs_file,
+        )
+        await mgr3.start()
+        for _ in range(40):
+            if mgr3.status()["active"]:
+                break
+            await asyncio.sleep(0.02)
+        assert mgr3.status()["active"] is True
+        assert mgr3.status()["serial"] == "TAB_PLUG"
+        await mgr3.stop()
+
     asyncio.run(_run())
 
 
@@ -1051,3 +1073,170 @@ def test_scrcpy_pause_idle_streams() -> None:
         await monitor.stop()
 
     asyncio.run(_run())
+
+
+def test_open_on_tablet_auto_upgrades_old_apk_with_signature_fallback(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    stub_monitor = StubMonitor()
+    fake_apk = tmp_path / "uphone-display-client.apk"
+    fake_apk.write_bytes(b"PK\x03\x04new-v130-apk")
+    monkeypatch.setattr(ExtendDisplayManager, "_find_display_apk", staticmethod(lambda: fake_apk))
+    monkeypatch.setattr(display_manager, "_enumerate_monitors", lambda *, mock=False: [stub_monitor])
+    monkeypatch.setattr(
+        display_manager,
+        "_get_virtual_display_status",
+        lambda monitors=None, *, mock=False: StubVirtualDisplayStatus(),
+    )
+    monkeypatch.setattr(
+        display_manager,
+        "_set_virtual_display_active",
+        lambda active, *, mock=False: {"active": bool(active), "changed": False, "method": "stub"},
+    )
+
+    async def fake_probe(_path: str | None) -> list[str]:
+        return ["libx264"]
+
+    monkeypatch.setattr(display_manager, "probe_encoders", fake_probe)
+
+    class UpgradeAdb:
+        available = True
+
+        def __init__(self) -> None:
+            self.calls: list[list[str]] = []
+            self.install_attempts = 0
+
+        async def run(self, args: list[str], *, serial: str | None = None, timeout: float | None = None) -> AdbResult:
+            del serial, timeout
+            self.calls.append(list(args))
+            if args[:3] == ["shell", "pm", "path"]:
+                return AdbResult(0, b"package:/data/app/com.uphone.display/base.apk\n", b"")
+            if args[:3] == ["shell", "dumpsys", "package"]:
+                return AdbResult(0, b"    versionCode=3 minSdk=28 targetSdk=35\n", b"")
+            if args[:2] == ["install", "-r"]:
+                self.install_attempts += 1
+                if self.install_attempts == 1:
+                    return AdbResult(1, b"", b"Failure [INSTALL_FAILED_UPDATE_INCOMPATIBLE: signatures do not match]")
+                return AdbResult(0, b"Success\n", b"")
+            return AdbResult(0, b"Success\n", b"")
+
+    class BlockingProc:
+        def __init__(self) -> None:
+            self.returncode: int | None = None
+            self._ev = asyncio.Event()
+            self.stdout = self
+            self.stderr = self
+
+        async def read(self, _n: int = -1) -> bytes:
+            await self._ev.wait()
+            return b""
+
+        async def readline(self) -> bytes:
+            await self._ev.wait()
+            return b""
+
+        def terminate(self) -> None:
+            self.returncode = 0
+            self._ev.set()
+
+        def kill(self) -> None:
+            self.returncode = -9
+            self._ev.set()
+
+        async def wait(self) -> int:
+            return self.returncode or 0
+
+    async def fake_exec(*_cmd: str, **_kwargs: Any) -> BlockingProc:
+        return BlockingProc()
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_exec)
+    adb = UpgradeAdb()
+    mgr = ExtendDisplayManager(Settings(mock=False), adb, injector=StubInjector(), prefs_path=tmp_path / "p.json")
+    mgr._ffmpeg_path = "C:/fake/ffmpeg.exe"
+
+    async def _run() -> None:
+        await mgr.start_session(DisplaySessionConfig(monitor_id="display-1", serial="TAB_OLD", fps=144), server_port=8765)
+        res = await mgr.open_on_tablet()
+        assert res["mode"] == "native_app"
+        assert ["uninstall", "com.uphone.display"] in adb.calls
+        assert adb.install_attempts == 2
+        await mgr.stop_session()
+
+    asyncio.run(_run())
+
+
+def test_hevc_codec_string_and_splitter_and_444_cmds() -> None:
+    from app.scrcpy_protocol import MSG_HEVC, hevc_codec_string
+
+    # 1) 真实 NVENC hevc_nvenc Main 4:2:0 与 RExt 4:4:4 码流头解析校验
+    main_head = bytes.fromhex(
+        "0000000140010c01ffff21600000030090000003000003007b970240"
+        "0000000142010121600000030090000003000003007ba005020181f1b965d290"
+        "000000014401c0f7c0cc90"
+    )
+    rext_head = bytes.fromhex(
+        "0000000140010c01ffff2408000003009e08000003000078970240"
+        "000000014201012408000003009e080000030000789000a040303e19cb2e9484"
+        "000000014401c0f7c0cc90"
+    )
+    assert hevc_codec_string(main_head) == "hev1.1.6.H123.90"
+    assert hevc_codec_string(rext_head) == "hev1.4.10.H120.9E.8"
+
+    # 2) HEVC AnnexBSplitter：合并 VPS+SPS+PPS+IDR，按首片位切分下一 P 帧
+    idr_nal = b"\x00\x00\x00\x01\x26\x01\xaf\x01\x02"  # nal_type=19 (IDR_W_RADL), first_slice=1 (0xaf & 0x80)
+    idr_slice2 = b"\x00\x00\x00\x01\x26\x01\x2f\x03\x04"  # 同帧第二片 first_slice=0 (0x2f & 0x80 == 0)
+    trail_nal = b"\x00\x00\x00\x01\x02\x01\xd0\x05\x06"  # nal_type=1 (TRAIL_R), first_slice=1 (0xd0 & 0x80)
+    splitter = AnnexBSplitter(codec="hevc")
+    emitted = splitter.feed(main_head + idr_nal + idr_slice2 + trail_nal)
+    assert len(emitted) == 1
+    au0, is_key0, has_ps0 = emitted[0]
+    assert is_key0 is True and has_ps0 is True
+    assert idr_slice2 in au0 and trail_nal not in au0
+    tail = splitter.flush()
+    assert len(tail) == 1
+    au1, is_key1, has_ps1 = tail[0]
+    assert is_key1 is False and has_ps1 is False and au1 == trail_nal
+
+    # 3) DisplayHub HEVC 帧使用 MSG_HEVC (0x04) 且为晚加入订阅者缓存 VPS/SPS/PPS
+    hub = DisplayHub()
+    hub.publish_video(main_head + idr_nal, pts_us=100, keyframe=True, codec_config=True, codec="hevc")
+    hub.publish_video(idr_nal, pts_us=200, keyframe=True, codec_config=False, codec="hevc")
+    q = hub.subscribe()
+    cached = q.get_nowait()
+    assert cached is not None
+    msg_type, flags, pts = decode_frame_header(cached[:FRAME_HEADER_SIZE])
+    assert msg_type == MSG_HEVC
+    assert (flags & FLAG_KEYFRAME) != 0 and (flags & FLAG_CODEC_CONFIG) != 0
+    assert pts == 200
+    assert main_head in cached[FRAME_HEADER_SIZE:]
+
+    # 4) build_ffmpeg_capture_cmd：HEVC 零拷贝 4:2:0 / 4:4:4 + H.264 4:4:4
+    mon = StubMonitor(index=1, width=2560, height=1600)
+    cmd_hevc_zc = build_ffmpeg_capture_cmd(
+        "ffmpeg.exe", mon, fps=144, max_width=0, bit_rate=30_000_000,
+        encoder="hevc_nvenc", capture_mode="ddagrab", zero_copy=True, chroma="420",
+    )
+    assert cmd_hevc_zc[cmd_hevc_zc.index("-c:v") + 1] == "hevc_nvenc"
+    assert cmd_hevc_zc[cmd_hevc_zc.index("-profile:v") + 1] == "main"
+    assert cmd_hevc_zc[-3:] == ["-f", "hevc", "pipe:1"]
+
+    cmd_hevc_444_zc = build_ffmpeg_capture_cmd(
+        "ffmpeg.exe", mon, fps=144, max_width=0, bit_rate=30_000_000,
+        encoder="hevc_nvenc", capture_mode="ddagrab", zero_copy=True, chroma="444",
+    )
+    assert cmd_hevc_444_zc[cmd_hevc_444_zc.index("-rgb_mode") + 1] == "yuv444"
+    assert cmd_hevc_444_zc[cmd_hevc_444_zc.index("-profile:v") + 1] == "rext"
+
+    cmd_hevc_444_scale = build_ffmpeg_capture_cmd(
+        "ffmpeg.exe", mon, fps=120, max_width=1920, bit_rate=20_000_000,
+        encoder="hevc_nvenc", capture_mode="ddagrab", zero_copy=False, chroma="444",
+    )
+    fc = cmd_hevc_444_scale[cmd_hevc_444_scale.index("-filter_complex") + 1]
+    assert "flags=lanczos" in fc and "format=yuv444p" in fc
+
+    cmd_h264_444 = build_ffmpeg_capture_cmd(
+        "ffmpeg.exe", mon, fps=120, max_width=0, bit_rate=25_000_000,
+        encoder="h264_nvenc", capture_mode="ddagrab", zero_copy=True, chroma="444",
+    )
+    assert cmd_h264_444[cmd_h264_444.index("-profile:v") + 1] == "high444p"
+    assert "format=yuv444p" in cmd_h264_444[cmd_h264_444.index("-filter_complex") + 1]
