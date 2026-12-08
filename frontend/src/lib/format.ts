@@ -10,13 +10,13 @@ export const USB_STATE_LABEL: Record<UsbState, string> = {
 export function usbStateBadgeClass(state: UsbState): string {
   switch (state) {
     case 'device':
-      return 'border-emerald-400/30 bg-emerald-400/10 text-emerald-300'
+      return 'bg-[#34c759]/12 text-[#1d7a36] dark:bg-[#30d158]/18 dark:text-[#30d158]'
     case 'unauthorized':
-      return 'border-rose-400/30 bg-rose-400/10 text-rose-300'
+      return 'bg-rose-500/12 text-rose-700 dark:bg-rose-500/20 dark:text-rose-300'
     case 'offline':
-      return 'border-slate-400/20 bg-slate-400/10 text-slate-300'
+      return 'bg-black/[0.06] text-[#6e6e73] dark:bg-white/[0.1] dark:text-[#a1a1a6]'
     case 'disconnected':
-      return 'border-slate-500/20 bg-slate-500/10 text-slate-400'
+      return 'bg-black/[0.05] text-[#86868b] dark:bg-white/[0.08] dark:text-[#8e8e93]'
   }
 }
 

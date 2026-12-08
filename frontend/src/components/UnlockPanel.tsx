@@ -1,8 +1,9 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import type { FormEvent } from 'react'
 import { api } from '../lib/api'
 import { errorMessage } from '../lib/format'
 import type { DeviceInfo, UnlockMethod } from '../types/api'
+import { SegmentedControl, ToggleSwitch } from './ui/Controls'
 
 interface UnlockPanelProps {
   device: DeviceInfo
@@ -25,7 +26,6 @@ const METHOD_OPTIONS: { value: UnlockMethod; label: string }[] = [
 ]
 
 const PATTERN_NODES = [1, 2, 3, 4, 5, 6, 7, 8, 9]
-
 const sleep = (ms: number) => new Promise<void>(resolve => window.setTimeout(resolve, ms))
 
 function nodeX(node: number): number {
@@ -37,6 +37,8 @@ function nodeY(node: number): number {
 }
 
 export function UnlockPanel({ device, onRefresh }: UnlockPanelProps) {
+  const locked = device.screen.isLocked
+  const [expanded, setExpanded] = useState(locked)
   const [tab, setTab] = useState<Tab>('password')
   const [credential, setCredential] = useState('')
   const [method, setMethod] = useState<UnlockMethod>('auto')
@@ -46,7 +48,11 @@ export function UnlockPanel({ device, onRefresh }: UnlockPanelProps) {
   const [busy, setBusy] = useState<Busy>(null)
   const [feedback, setFeedback] = useState<Feedback | null>(null)
 
-  const locked = device.screen.isLocked
+  // 设备重新锁屏时自动展开解锁面板
+  useEffect(() => {
+    if (locked) setExpanded(true)
+  }, [locked, device.serial])
+
   const isBusy = busy !== null
 
   const finish = () => {
@@ -62,35 +68,7 @@ export function UnlockPanel({ device, onRefresh }: UnlockPanelProps) {
       await api.power(device.serial, 'wake')
       await sleep(450)
       await api.swipeUp(device.serial)
-      setFeedback({ ok: true, message: '已发送唤醒与上滑，若密码键盘未出现可再次点击' })
-    } catch (err) {
-      setFeedback({ ok: false, message: errorMessage(err) })
-    } finally {
-      finish()
-    }
-  }
-
-  const handleWake = async () => {
-    if (isBusy) return
-    setBusy('wake')
-    setFeedback(null)
-    try {
-      await api.power(device.serial, 'wake')
-      setFeedback({ ok: true, message: '已发送唤醒指令' })
-    } catch (err) {
-      setFeedback({ ok: false, message: errorMessage(err) })
-    } finally {
-      finish()
-    }
-  }
-
-  const handleSwipeUp = async () => {
-    if (isBusy) return
-    setBusy('wake')
-    setFeedback(null)
-    try {
-      await api.swipeUp(device.serial)
-      setFeedback({ ok: true, message: '已发送上滑手势' })
+      setFeedback({ ok: true, message: '已唤醒并上滑锁屏界面' })
     } catch (err) {
       setFeedback({ ok: false, message: errorMessage(err) })
     } finally {
@@ -114,13 +92,12 @@ export function UnlockPanel({ device, onRefresh }: UnlockPanelProps) {
       setFeedback({
         ok: result.unlocked,
         message: result.unlocked
-          ? `解锁成功（通道：${result.methodUsed || method}）`
-          : '解锁请求已执行，但设备仍处于锁定状态',
+          ? `解锁成功（${result.methodUsed || method}）`
+          : '已提交解锁，设备仍处于锁定状态',
       })
     } catch (err) {
       setFeedback({ ok: false, message: errorMessage(err) })
     } finally {
-      // 密码提交后立即清空，不缓存、不落盘
       setCredential('')
       finish()
     }
@@ -129,7 +106,7 @@ export function UnlockPanel({ device, onRefresh }: UnlockPanelProps) {
   const handlePatternUnlock = async () => {
     if (isBusy) return
     if (pattern.length < 4) {
-      setFeedback({ ok: false, message: '图案解锁至少需要连接 4 个点' })
+      setFeedback({ ok: false, message: '图案至少连接 4 个点' })
       return
     }
     setBusy('pattern')
@@ -144,8 +121,8 @@ export function UnlockPanel({ device, onRefresh }: UnlockPanelProps) {
       setFeedback({
         ok: result.unlocked,
         message: result.unlocked
-          ? `图案解锁成功（通道：${result.methodUsed || method}）`
-          : '图案解锁请求已执行，但设备仍处于锁定状态',
+          ? `图案解锁成功（${result.methodUsed || method}）`
+          : '已执行图案解锁，设备仍处于锁定状态',
       })
       if (result.unlocked) setPattern([])
     } catch (err) {
@@ -162,207 +139,211 @@ export function UnlockPanel({ device, onRefresh }: UnlockPanelProps) {
 
   return (
     <section
-      className={`panel p-4 ${
-        locked ? 'border-amber-400/30 bg-amber-400/[0.03]' : ''
+      className={`panel overflow-hidden ${
+        locked ? 'ring-1 ring-amber-500/35' : ''
       }`}
     >
-      <div className="flex flex-wrap items-center gap-2">
-        <div className="flex items-center gap-2">
+      <button
+        type="button"
+        onClick={() => setExpanded(prev => !prev)}
+        className="flex w-full items-center justify-between gap-3 px-4 py-3.5 text-left transition-colors hover:bg-black/[0.02] dark:hover:bg-white/[0.03]"
+      >
+        <div className="flex items-center gap-2.5">
           <span
-            className={`flex h-7 w-7 items-center justify-center rounded-md ${
-              locked ? 'bg-amber-400/10 text-amber-300 ring-1 ring-amber-400/30' : 'bg-emerald-400/10 text-emerald-300 ring-1 ring-emerald-400/30'
+            className={`flex h-7 w-7 items-center justify-center rounded-lg ${
+              locked
+                ? 'bg-amber-500/15 text-amber-600 dark:text-amber-300'
+                : 'bg-[#34c759]/15 text-[#248a3d] dark:text-[#30d158]'
             }`}
           >
             <svg viewBox="0 0 24 24" fill="none" className="h-4 w-4" aria-hidden="true">
-              <rect x="5" y="10" width="14" height="10" rx="2" stroke="currentColor" strokeWidth="1.6" />
+              <rect x="5" y="10" width="14" height="10" rx="2" stroke="currentColor" strokeWidth="1.7" />
               <path
                 d={locked ? 'M8 10V7.5a4 4 0 0 1 8 0V10' : 'M8 10V7.5a4 4 0 0 1 7.5-2'}
                 stroke="currentColor"
-                strokeWidth="1.6"
+                strokeWidth="1.7"
                 strokeLinecap="round"
               />
             </svg>
           </span>
           <div>
-            <h2 className="text-xs font-semibold uppercase tracking-wider text-slate-400">
-              锁屏解锁面板
-            </h2>
-            <p className={`text-[11px] ${locked ? 'text-amber-300' : 'text-emerald-300'}`}>
-              {locked ? '设备当前处于锁定状态' : '设备当前已解锁'}
+            <h2 className="text-[14px] font-semibold text-[#1d1d1f] dark:text-[#f5f5f7]">锁屏解锁</h2>
+            <p
+              className={`text-[12px] ${
+                locked ? 'text-amber-600 dark:text-amber-300' : 'text-[#6e6e73] dark:text-[#a1a1a6]'
+              }`}
+            >
+              {locked ? '设备已锁定，可在此直接解锁' : '当前已解锁（点击展开）'}
             </p>
           </div>
         </div>
 
-        <div className="ml-auto flex flex-wrap gap-2">
-          <button type="button" className="btn" disabled={isBusy} onClick={() => void handleWakeAndSwipe()}>
-            {busy === 'wake' ? '执行中…' : '唤醒并上滑'}
-          </button>
-          <button type="button" className="btn" disabled={isBusy} onClick={() => void handleWake()}>
-            仅唤醒
-          </button>
-          <button type="button" className="btn" disabled={isBusy} onClick={() => void handleSwipeUp()}>
-            仅上滑
-          </button>
-        </div>
-      </div>
-
-      <div className="mt-3 flex gap-1 rounded-lg border border-white/5 bg-black/20 p-1 text-[11px]">
-        <button
-          type="button"
-          className={`flex-1 rounded-md px-2 py-1.5 transition ${
-            tab === 'password' ? 'bg-cyan-400/15 text-cyan-200' : 'text-slate-500 hover:text-slate-300'
+        <svg
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="1.8"
+          className={`h-4 w-4 shrink-0 text-[#86868b] transition-transform duration-150 ${
+            expanded ? 'rotate-180' : ''
           }`}
-          onClick={() => setTab('password')}
         >
-          密码 / PIN
-        </button>
-        <button
-          type="button"
-          className={`flex-1 rounded-md px-2 py-1.5 transition ${
-            tab === 'pattern' ? 'bg-cyan-400/15 text-cyan-200' : 'text-slate-500 hover:text-slate-300'
-          }`}
-          onClick={() => setTab('pattern')}
-        >
-          3×3 图案
-        </button>
-      </div>
+          <path strokeLinecap="round" strokeLinejoin="round" d="M6 9l6 6 6-6" />
+        </svg>
+      </button>
 
-      <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-2 text-[11px] text-slate-400">
-        <label className="flex items-center gap-1.5">
-          <input
-            type="checkbox"
-            className="accent-cyan-400"
-            checked={swipeBeforeInput}
-            onChange={event => setSwipeBeforeInput(event.target.checked)}
-          />
-          输入前自动上滑
-        </label>
-        {tab === 'password' && (
-          <label className="flex items-center gap-1.5">
-            <input
-              type="checkbox"
-              className="accent-cyan-400"
-              checked={pressEnter}
-              onChange={event => setPressEnter(event.target.checked)}
+      {expanded && (
+        <div className="space-y-3.5 border-t hairline-divider p-4">
+          <div className="flex items-center justify-between gap-2">
+            <SegmentedControl<Tab>
+              size="sm"
+              ariaLabel="解锁模式"
+              value={tab}
+              onChange={setTab}
+              options={[
+                { value: 'password', label: '密码 / PIN' },
+                { value: 'pattern', label: '3×3 图案' },
+              ]}
             />
-            提交后按回车
-          </label>
-        )}
-        <label className="ml-auto flex items-center gap-1.5">
-          <span className="text-slate-500">注入方式</span>
-          <select
-            className="rounded-md border border-white/10 bg-[#070d16] px-2 py-1 text-[11px] text-slate-300 focus:border-cyan-400/50 focus:outline-none"
-            value={method}
-            onChange={event => setMethod(event.target.value as UnlockMethod)}
-          >
-            {METHOD_OPTIONS.map(option => (
-              <option key={option.value} value={option.value}>
-                {option.label}
-              </option>
-            ))}
-          </select>
-        </label>
-      </div>
-
-      {tab === 'password' ? (
-        <form className="mt-3 space-y-2" onSubmit={event => void handlePasswordUnlock(event)}>
-          <input
-            type="password"
-            className="field font-mono tracking-widest"
-            value={credential}
-            onChange={event => setCredential(event.target.value)}
-            placeholder="输入锁屏 PIN / 密码"
-            autoComplete="off"
-            name="device-unlock-credential"
-            aria-label="锁屏密码"
-          />
-          <button
-            type="submit"
-            className="btn-primary w-full"
-            disabled={isBusy || credential.length === 0}
-          >
-            {busy === 'password' ? '正在解锁…' : '解锁并进入桌面'}
-          </button>
-          <p className="text-[10px] leading-relaxed text-slate-600">
-            密码仅用于本次解锁请求，提交后立即清空，不写入日志、Memorix 记忆或本地存储。
-          </p>
-        </form>
-      ) : (
-        <div className="mt-3 space-y-3">
-          <div className="relative mx-auto aspect-square w-full max-w-[220px]">
-            <div className="grid h-full w-full grid-cols-3 gap-3">
-              {PATTERN_NODES.map(node => {
-                const index = pattern.indexOf(node)
-                const active = index >= 0
-                return (
-                  <button
-                    key={node}
-                    type="button"
-                    onClick={() => toggleNode(node)}
-                    aria-label={`图案节点 ${node}`}
-                    className={`flex items-center justify-center rounded-full border font-mono text-xs transition ${
-                      active
-                        ? 'border-cyan-400/70 bg-cyan-400/20 text-cyan-100 shadow-[0_0_12px_rgba(34,211,238,0.25)]'
-                        : 'border-white/15 bg-white/[0.03] text-slate-600 hover:border-cyan-400/40 hover:text-slate-300'
-                    }`}
-                  >
-                    {active ? index + 1 : ''}
-                  </button>
-                )
-              })}
-            </div>
-            <svg viewBox="0 0 100 100" className="pointer-events-none absolute inset-0 h-full w-full">
-              {pattern.length > 1 && (
-                <polyline
-                  points={pattern.map(node => `${nodeX(node)},${nodeY(node)}`).join(' ')}
-                  fill="none"
-                  stroke="rgba(34, 211, 238, 0.85)"
-                  strokeWidth="2.5"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                />
-              )}
-              {pattern.map(node => (
-                <circle key={node} cx={nodeX(node)} cy={nodeY(node)} r="2.2" fill="#22d3ee" />
-              ))}
-            </svg>
-          </div>
-
-          <div className="flex flex-wrap items-center justify-center gap-2">
-            <span className="font-mono text-[11px] text-slate-500">
-              {pattern.length > 0 ? pattern.join(' → ') : '点击九宫格绘制解锁图案'}
-            </span>
             <button
               type="button"
-              className="btn"
-              disabled={pattern.length === 0}
-              onClick={() => setPattern(prev => prev.slice(0, -1))}
+              className="btn py-1 text-[12px]"
+              disabled={isBusy}
+              onClick={() => void handleWakeAndSwipe()}
             >
-              撤销
-            </button>
-            <button type="button" className="btn" disabled={pattern.length === 0} onClick={() => setPattern([])}>
-              清空
+              {busy === 'wake' ? '执行中' : '唤醒上滑'}
             </button>
           </div>
 
-          <button
-            type="button"
-            className="btn-primary w-full"
-            disabled={isBusy || pattern.length < 4}
-            onClick={() => void handlePatternUnlock()}
-          >
-            {busy === 'pattern' ? '正在解锁…' : '提交图案解锁'}
-          </button>
-          <p className="text-[10px] leading-relaxed text-slate-600">
-            按 1~9 九宫格编号生成 patternNodes，由后端以连续触摸轨迹注入，适用于图案解锁设备。
-          </p>
-        </div>
-      )}
+          {tab === 'password' ? (
+            <form className="space-y-2.5" onSubmit={event => void handlePasswordUnlock(event)}>
+              <input
+                type="password"
+                className="field font-mono tracking-widest"
+                value={credential}
+                onChange={event => setCredential(event.target.value)}
+                placeholder="输入锁屏 PIN 或密码"
+                autoComplete="off"
+                name="device-unlock-credential"
+                aria-label="锁屏密码"
+              />
+              <button
+                type="submit"
+                className="btn-primary w-full py-2"
+                disabled={isBusy || credential.length === 0}
+              >
+                {busy === 'password' ? '正在解锁…' : '解锁并进入桌面'}
+              </button>
+            </form>
+          ) : (
+            <div className="space-y-3">
+              <div className="relative mx-auto aspect-square w-full max-w-[200px]">
+                <div className="grid h-full w-full grid-cols-3 gap-3">
+                  {PATTERN_NODES.map(node => {
+                    const index = pattern.indexOf(node)
+                    const active = index >= 0
+                    return (
+                      <button
+                        key={node}
+                        type="button"
+                        onClick={() => toggleNode(node)}
+                        aria-label={`图案节点 ${node}`}
+                        className={`flex items-center justify-center rounded-full border font-mono text-[12px] font-semibold transition-colors ${
+                          active
+                            ? 'border-[#0071e3] bg-[#0071e3] text-white dark:border-[#0a84ff] dark:bg-[#0a84ff]'
+                            : 'border-black/15 bg-black/[0.03] text-[#86868b] hover:border-[#0071e3]/60 dark:border-white/15 dark:bg-white/[0.04]'
+                        }`}
+                      >
+                        {active ? index + 1 : ''}
+                      </button>
+                    )
+                  })}
+                </div>
+                <svg viewBox="0 0 100 100" className="pointer-events-none absolute inset-0 h-full w-full">
+                  {pattern.length > 1 && (
+                    <polyline
+                      points={pattern.map(node => `${nodeX(node)},${nodeY(node)}`).join(' ')}
+                      fill="none"
+                      stroke="#0071e3"
+                      strokeWidth="2.4"
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                    />
+                  )}
+                </svg>
+              </div>
+              <div className="flex items-center justify-between gap-2 text-[12px]">
+                <span className="font-mono text-[#6e6e73] dark:text-[#a1a1a6]">
+                  {pattern.length > 0 ? pattern.join(' → ') : '点击绘制图案'}
+                </span>
+                <div className="flex gap-1.5">
+                  <button
+                    type="button"
+                    className="btn py-1 text-[12px]"
+                    disabled={pattern.length === 0}
+                    onClick={() => setPattern(prev => prev.slice(0, -1))}
+                  >
+                    撤销
+                  </button>
+                  <button
+                    type="button"
+                    className="btn py-1 text-[12px]"
+                    disabled={pattern.length === 0}
+                    onClick={() => setPattern([])}
+                  >
+                    清空
+                  </button>
+                </div>
+              </div>
+              <button
+                type="button"
+                className="btn-primary w-full py-2"
+                disabled={isBusy || pattern.length < 4}
+                onClick={() => void handlePatternUnlock()}
+              >
+                {busy === 'pattern' ? '正在解锁…' : '提交图案解锁'}
+              </button>
+            </div>
+          )}
 
-      {feedback && (
-        <p className={`mt-2 text-[11px] ${feedback.ok ? 'text-emerald-300' : 'text-rose-300'}`}>
-          {feedback.message}
-        </p>
+          {/* 精简选项行 */}
+          <div className="space-y-2 border-t hairline-divider pt-3 text-[12px] text-[#6e6e73] dark:text-[#a1a1a6]">
+            <div className="flex items-center justify-between">
+              <span>输入前自动上滑</span>
+              <ToggleSwitch checked={swipeBeforeInput} label="输入前自动上滑" onChange={setSwipeBeforeInput} />
+            </div>
+            {tab === 'password' && (
+              <div className="flex items-center justify-between">
+                <span>提交后按回车</span>
+                <ToggleSwitch checked={pressEnter} label="提交后按回车" onChange={setPressEnter} />
+              </div>
+            )}
+            <label className="flex items-center justify-between gap-2 pt-0.5">
+              <span>注入通道</span>
+              <select
+                className="rounded-lg border border-black/10 bg-black/[0.03] px-2 py-1 text-[12px] text-[#1d1d1f] focus:border-[#0071e3] focus:outline-none dark:border-white/10 dark:bg-white/[0.06] dark:text-[#f5f5f7]"
+                value={method}
+                onChange={event => setMethod(event.target.value as UnlockMethod)}
+              >
+                {METHOD_OPTIONS.map(option => (
+                  <option key={option.value} value={option.value}>
+                    {option.label}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <p className="text-[11px] text-[#86868b]">密码仅在内存瞬时传递，提交后立即清空不落盘。</p>
+          </div>
+
+          {feedback && (
+            <p
+              className={`text-[12px] ${
+                feedback.ok ? 'text-[#248a3d] dark:text-[#30d158]' : 'text-rose-600 dark:text-rose-400'
+              }`}
+            >
+              {feedback.message}
+            </p>
+          )}
+        </div>
       )}
     </section>
   )

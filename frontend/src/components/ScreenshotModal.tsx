@@ -94,7 +94,7 @@ export function ScreenshotModal({
         return
       }
       if (typeof ClipboardItem === 'undefined' || !navigator.clipboard?.write) {
-        throw new Error('当前浏览器环境不支持写入图片剪贴板，请使用「保存 PNG」')
+        throw new Error('当前浏览器不支持写入图片剪贴板，请使用「保存 PNG」')
       }
       await navigator.clipboard.write([
         new ClipboardItem({ [blob.type || 'image/png']: blob }),
@@ -109,20 +109,20 @@ export function ScreenshotModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-md"
       role="dialog"
       aria-modal="true"
       aria-label="手机截屏预览"
       onClick={onClose}
     >
       <div
-        className="panel flex max-h-[92vh] w-full max-w-2xl flex-col overflow-hidden p-4"
+        className="panel flex max-h-[92vh] w-full max-w-2xl flex-col overflow-hidden p-5"
         onClick={event => event.stopPropagation()}
       >
-        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/5 pb-3">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b hairline-divider pb-3.5">
           <div>
-            <h2 className="text-sm font-semibold text-slate-100">手机截屏预览</h2>
-            <p className="mt-0.5 font-mono text-[11px] text-slate-500">
+            <h2 className="text-[15px] font-semibold text-[#1d1d1f] dark:text-[#f5f5f7]">手机截屏预览</h2>
+            <p className="mt-0.5 font-mono text-[12px] text-[#86868b]">
               {serial} · {formatTime(capturedAt)}
               {dimensions ? ` · ${dimensions.width}×${dimensions.height}` : ''}
               {` · ${formatSize(blob.size)}`}
@@ -135,7 +135,7 @@ export function ScreenshotModal({
               disabled={capturing || busy !== null}
               onClick={onRetake}
             >
-              {capturing ? '截屏中…' : '重新截屏'}
+              {capturing ? '截屏中…' : '重拍'}
             </button>
             <button
               type="button"
@@ -143,7 +143,7 @@ export function ScreenshotModal({
               disabled={capturing || busy !== null}
               onClick={() => void handleCopy()}
             >
-              {busy === 'copy' ? '复制中…' : '复制图片'}
+              {busy === 'copy' ? '复制中…' : '复制'}
             </button>
             <button
               type="button"
@@ -153,17 +153,17 @@ export function ScreenshotModal({
             >
               {busy === 'save' ? '保存中…' : '保存 PNG'}
             </button>
-            <button type="button" className="btn" onClick={onClose}>
+            <button type="button" className="btn-subtle" onClick={onClose}>
               关闭
             </button>
           </div>
         </div>
 
-        <div className="mt-3 flex min-h-[260px] flex-1 items-center justify-center overflow-auto rounded-lg border border-white/5 bg-[#04070c] p-3">
+        <div className="mt-3.5 flex min-h-[260px] flex-1 items-center justify-center overflow-auto rounded-2xl bg-[#0d0e11] p-4">
           <img
             src={imageUrl}
             alt={`设备 ${serial} 截屏`}
-            className="max-h-[68vh] w-auto rounded object-contain shadow-2xl shadow-black/60"
+            className="max-h-[68vh] w-auto rounded-lg object-contain shadow-2xl"
             onLoad={event => {
               const img = event.currentTarget
               if (img.naturalWidth > 0 && img.naturalHeight > 0) {
@@ -175,7 +175,9 @@ export function ScreenshotModal({
 
         {notice && (
           <p
-            className={`mt-2.5 truncate text-[11px] ${notice.ok ? 'text-emerald-300' : 'text-rose-300'}`}
+            className={`mt-3 truncate text-[12px] ${
+              notice.ok ? 'text-[#248a3d] dark:text-[#30d158]' : 'text-rose-600 dark:text-rose-400'
+            }`}
             title={notice.text}
           >
             {notice.text}

@@ -1,5 +1,5 @@
 import type { DeviceInfo } from '../types/api'
-import { shortActivity, usbStateBadgeClass, USB_STATE_LABEL } from '../lib/format'
+import { shortActivity, USB_STATE_LABEL } from '../lib/format'
 
 interface DeviceCardProps {
   device: DeviceInfo
@@ -7,10 +7,16 @@ interface DeviceCardProps {
   onSelect: (serial: string) => void
 }
 
-function batteryTone(level: number): string {
+function batteryColor(level: number): string {
   if (level <= 20) return 'bg-rose-500'
-  if (level <= 45) return 'bg-amber-400'
-  return 'bg-emerald-400'
+  if (level <= 45) return 'bg-amber-500'
+  return 'bg-[#34c759] dark:bg-[#30d158]'
+}
+
+function usbDot(state: DeviceInfo['usbState']): string {
+  if (state === 'device') return 'bg-[#34c759]'
+  if (state === 'unauthorized') return 'bg-rose-500'
+  return 'bg-[#86868b]'
 }
 
 export function DeviceCard({ device, selected, onSelect }: DeviceCardProps) {
@@ -21,78 +27,50 @@ export function DeviceCard({ device, selected, onSelect }: DeviceCardProps) {
     <button
       type="button"
       onClick={() => onSelect(device.serial)}
-      className={`panel w-full p-3 text-left transition ${
+      className={`w-full rounded-xl border p-3 text-left transition-colors duration-150 ${
         selected
-          ? 'border-cyan-400/40 ring-1 ring-cyan-400/40'
-          : 'hover:border-white/15 hover:bg-[#0d1826]'
+          ? 'border-[#0071e3] bg-[#0071e3]/[0.07] dark:border-[#0a84ff] dark:bg-[#0a84ff]/[0.15]'
+          : 'border-black/[0.06] bg-black/[0.015] hover:bg-black/[0.04] dark:border-white/[0.07] dark:bg-white/[0.02] dark:hover:bg-white/[0.05]'
       }`}
     >
       <div className="flex items-start justify-between gap-2">
         <div className="min-w-0">
-          <p className="truncate text-sm font-semibold text-slate-100">
+          <p className="truncate text-[14px] font-semibold tracking-[-0.01em] text-[#1d1d1f] dark:text-[#f5f5f7]">
             {device.brand ? `${device.brand} ` : ''}
             {device.model || '未知机型'}
           </p>
-          <p className="mt-0.5 truncate font-mono text-[11px] text-slate-500">{device.serial}</p>
+          <p className="mt-0.5 truncate font-mono text-[11px] text-[#86868b]">
+            {device.serial}
+            {device.androidVersion ? ` · Android ${device.androidVersion}` : ''}
+          </p>
         </div>
-        <span
-          className={`shrink-0 rounded-md border px-1.5 py-0.5 text-[10px] font-medium ${usbStateBadgeClass(
-            device.usbState,
-          )}`}
-        >
+        <span className="inline-flex shrink-0 items-center gap-1.5 text-[12px] text-[#6e6e73] dark:text-[#a1a1a6]">
+          <span className={`inline-block h-1.5 w-1.5 rounded-full ${usbDot(device.usbState)}`} />
           {USB_STATE_LABEL[device.usbState]}
         </span>
       </div>
 
-      <div className="mt-2.5 flex flex-wrap items-center gap-1.5 text-[10px]">
-        <span
-          className={`rounded border px-1.5 py-0.5 ${
-            locked
-              ? 'border-amber-400/30 bg-amber-400/10 text-amber-300'
-              : 'border-emerald-400/30 bg-emerald-400/10 text-emerald-300'
-          }`}
-        >
-          {locked ? '已锁定' : '已解锁'}
+      {/* 电量进度条 + 锁屏与亮灭屏简明状态 */}
+      <div className="mt-3 flex items-center justify-between gap-2 text-[12px] tabular-nums text-[#6e6e73] dark:text-[#a1a1a6]">
+        <span>
+          {locked ? '已锁定' : '已解锁'} · {device.screen.isAwake ? '亮屏' : '息屏'}
+          {device.screen.hasSecureFlag ? ' · 安全窗口' : ''}
         </span>
-        <span
-          className={`rounded border px-1.5 py-0.5 ${
-            device.screen.isAwake
-              ? 'border-sky-400/30 bg-sky-400/10 text-sky-300'
-              : 'border-slate-500/30 bg-slate-500/10 text-slate-400'
-          }`}
-        >
-          {device.screen.isAwake ? '亮屏' : '息屏'}
-        </span>
-        {device.screen.hasSecureFlag && (
-          <span className="rounded border border-rose-400/30 bg-rose-400/10 px-1.5 py-0.5 text-rose-300">
-            FLAG_SECURE
-          </span>
-        )}
-        <span className="rounded border border-white/10 bg-white/[0.03] px-1.5 py-0.5 text-slate-400">
-          Android {device.androidVersion || '—'}
+        <span className="font-medium text-[#1d1d1f] dark:text-[#f5f5f7]">
+          {level}%{device.battery.charging ? ' ⚡' : ''}
         </span>
       </div>
-
-      <div className="mt-2.5">
-        <div className="flex items-center justify-between text-[10px] text-slate-500">
-          <span>
-            电量 {level}%{device.battery.charging ? ' · 充电中' : ''}
-            {device.battery.tempC > 0 ? ` · ${device.battery.tempC.toFixed(1)}°C` : ''}
-          </span>
-          <span className="font-mono">
-            {device.resolution.width > 0 ? `${device.resolution.width}×${device.resolution.height}` : '—'}
-          </span>
-        </div>
-        <div className="mt-1 h-1 w-full overflow-hidden rounded-full bg-white/5">
-          <div className={`h-full rounded-full ${batteryTone(level)}`} style={{ width: `${level}%` }} />
-        </div>
+      <div className="mt-1.5 h-1 w-full overflow-hidden rounded-full bg-black/[0.08] dark:bg-white/[0.1]">
+        <div className={`h-full rounded-full ${batteryColor(level)}`} style={{ width: `${level}%` }} />
       </div>
 
-      <div className="mt-2.5 flex items-center justify-between gap-2 text-[10px] text-slate-500">
+      <div className="mt-2.5 flex items-center justify-between gap-2 text-[11px] text-[#86868b]">
         <span className="truncate" title={device.screen.currentActivity}>
-          前台：<span className="text-slate-400">{shortActivity(device.screen.currentActivity)}</span>
+          {shortActivity(device.screen.currentActivity)}
         </span>
-        <span className="shrink-0 font-mono text-cyan-300/80">{device.stream.fps} FPS</span>
+        <span className="shrink-0 font-mono tabular-nums text-[#0071e3] dark:text-[#409cff]">
+          {device.stream.fps > 0 ? `${device.stream.fps} FPS` : '待机'}
+        </span>
       </div>
     </button>
   )

@@ -52,8 +52,8 @@ const GUIDE_ITEMS: { rom: string; steps: string[] }[] = [
 function checkTone(value: boolean, badWhenTrue?: boolean): string {
   const good = badWhenTrue ? !value : value
   return good
-    ? 'border-emerald-400/30 bg-emerald-400/10 text-emerald-300'
-    : 'border-rose-400/30 bg-rose-400/10 text-rose-300'
+    ? 'bg-[#34c759]/12 text-[#1d7a36] dark:bg-[#30d158]/18 dark:text-[#30d158]'
+    : 'bg-rose-500/12 text-rose-700 dark:bg-rose-500/20 dark:text-rose-300'
 }
 
 function checkLabel(value: boolean, badWhenTrue?: boolean): string {
@@ -96,11 +96,11 @@ export function DiagnosticsModal({ serial, onClose }: DiagnosticsModalProps) {
   }, [onClose])
 
   const knownChecks: { label: string; value: boolean | undefined; badWhenTrue?: boolean }[] = [
-    { label: 'ADB 授权状态', value: result?.adbAuthorized },
-    { label: '模拟点击 / 输入权限', value: result?.touchInject },
+    { label: 'ADB 授权', value: result?.adbAuthorized },
+    { label: '触控/输入权限', value: result?.touchInject },
     { label: 'UHID 虚拟键盘', value: result?.uhidKeyboard },
-    { label: 'FLAG_SECURE 安全窗口', value: result?.hasSecureFlag, badWhenTrue: true },
-    { label: '安全键盘检测', value: result?.secureKeyboardDetected, badWhenTrue: true },
+    { label: 'FLAG_SECURE', value: result?.hasSecureFlag, badWhenTrue: true },
+    { label: '安全键盘', value: result?.secureKeyboardDetected, badWhenTrue: true },
   ]
   const visibleChecks = knownChecks.filter(item => typeof item.value === 'boolean')
   const findings = Array.isArray(result?.findings) ? result.findings : []
@@ -114,7 +114,7 @@ export function DiagnosticsModal({ serial, onClose }: DiagnosticsModalProps) {
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4 backdrop-blur-md"
       role="dialog"
       aria-modal="true"
       aria-label="设备诊断与排查指引"
@@ -124,40 +124,44 @@ export function DiagnosticsModal({ serial, onClose }: DiagnosticsModalProps) {
         className="panel max-h-[88vh] w-full max-w-2xl overflow-y-auto p-5"
         onClick={event => event.stopPropagation()}
       >
-        <div className="flex items-start justify-between gap-3">
+        <div className="flex items-start justify-between gap-3 border-b hairline-divider pb-3.5">
           <div>
-            <h2 className="text-sm font-semibold text-slate-100">设备诊断与排查指引</h2>
-            <p className="mt-0.5 font-mono text-[11px] text-slate-500">{serial}</p>
+            <h2 className="text-[16px] font-semibold text-[#1d1d1f] dark:text-[#f5f5f7]">
+              设备诊断与排查指引
+            </h2>
+            <p className="mt-0.5 font-mono text-[12px] text-[#86868b]">{serial}</p>
           </div>
           <div className="flex items-center gap-2">
             <button type="button" className="btn" onClick={() => setReloadToken(token => token + 1)}>
               重新检测
             </button>
-            <button type="button" className="btn" onClick={onClose}>
-              关闭
+            <button type="button" className="btn-primary" onClick={onClose}>
+              完成
             </button>
           </div>
         </div>
 
         <section className="mt-4">
-          <h3 className="mb-2 text-xs font-semibold uppercase tracking-wider text-slate-400">后端诊断结果</h3>
+          <h3 className="mb-2.5 text-[13px] font-semibold text-[#1d1d1f] dark:text-[#f5f5f7]">
+            诊断结果
+          </h3>
           {loading ? (
-            <div className="flex items-center gap-2 rounded-lg border border-white/10 bg-white/[0.02] px-3 py-4 text-xs text-slate-400">
-              <span className="h-3.5 w-3.5 animate-spin rounded-full border-2 border-cyan-400/30 border-t-cyan-300" />
+            <div className="surface-inset flex items-center gap-2.5 px-3.5 py-4 text-[13px] text-[#6e6e73] dark:text-[#a1a1a6]">
+              <span className="h-4 w-4 animate-spin rounded-full border-2 border-[#0071e3]/25 border-t-[#0071e3]" />
               正在检测设备状态…
             </div>
           ) : error ? (
-            <div className="rounded-lg border border-rose-400/30 bg-rose-500/10 px-3 py-3 text-xs text-rose-200">
+            <div className="rounded-xl bg-rose-500/10 px-3.5 py-3 text-[13px] text-rose-700 dark:text-rose-300">
               {error}
             </div>
           ) : (
-            <div className="space-y-2">
+            <div className="space-y-3">
               {visibleChecks.length > 0 && (
                 <div className="flex flex-wrap gap-2">
                   {visibleChecks.map(item => (
                     <span
                       key={item.label}
-                      className={`rounded-md border px-2 py-1 text-[11px] ${checkTone(
+                      className={`rounded-lg px-2.5 py-1 text-[12px] font-medium ${checkTone(
                         item.value as boolean,
                         item.badWhenTrue,
                       )}`}
@@ -169,43 +173,36 @@ export function DiagnosticsModal({ serial, onClose }: DiagnosticsModalProps) {
               )}
 
               {summary && (
-                <div className="flex flex-wrap gap-2 text-[11px]">
-                  <span className="rounded border border-emerald-400/30 bg-emerald-400/10 px-2 py-0.5 text-emerald-300">
-                    通过 {summary.ok}
-                  </span>
-                  <span className="rounded border border-amber-400/30 bg-amber-400/10 px-2 py-0.5 text-amber-300">
-                    警告 {summary.warn}
-                  </span>
-                  <span className="rounded border border-rose-400/30 bg-rose-400/10 px-2 py-0.5 text-rose-300">
-                    异常 {summary.error}
-                  </span>
-                </div>
+                <p className="text-[12px] tabular-nums text-[#6e6e73] dark:text-[#a1a1a6]">
+                  通过 {summary.ok} · 提醒 {summary.warn} · 异常 {summary.error}
+                </p>
               )}
 
               {checks.length > 0 && (
-                <ul className="space-y-1.5">
+                <ul className="divide-y hairline-divider rounded-xl border border-black/[0.06] bg-black/[0.015] dark:border-white/[0.08] dark:bg-white/[0.02]">
                   {checks.map((check, index) => {
                     const status = check.status ?? (check.ok || check.passed ? 'ok' : 'error')
                     const icon = status === 'ok' ? '✓' : status === 'warn' ? '!' : '✕'
                     const iconTone =
                       status === 'ok'
-                        ? 'text-emerald-300'
+                        ? 'text-[#248a3d] dark:text-[#30d158]'
                         : status === 'warn'
-                          ? 'text-amber-300'
-                          : 'text-rose-300'
+                          ? 'text-amber-600 dark:text-amber-300'
+                          : 'text-rose-600 dark:text-rose-400'
                     const detail = check.detail ?? check.message
                     return (
-                      <li
-                        key={`${check.id ?? check.name ?? check.label ?? 'check'}-${index}`}
-                        className="rounded-md border border-white/5 bg-white/[0.02] px-2.5 py-2 text-[11px]"
-                      >
+                      <li key={`${check.id ?? check.name ?? check.label ?? 'check'}-${index}`} className="px-3.5 py-2.5 text-[12px]">
                         <div className="flex items-start gap-2">
                           <span className={`font-bold ${iconTone}`}>{icon}</span>
-                          <span className="font-medium text-slate-200">{check.label ?? check.name ?? '检查项'}</span>
-                          {detail && <span className="text-slate-400">{detail}</span>}
+                          <span className="font-medium text-[#1d1d1f] dark:text-[#f5f5f7]">
+                            {check.label ?? check.name ?? '检查项'}
+                          </span>
+                          {detail && <span className="text-[#6e6e73] dark:text-[#a1a1a6]">{detail}</span>}
                         </div>
                         {check.recommendation && (
-                          <p className="mt-1 pl-4 text-[10px] text-amber-300/90">建议：{check.recommendation}</p>
+                          <p className="mt-1 pl-5 text-[12px] text-amber-700 dark:text-amber-300">
+                            建议：{check.recommendation}
+                          </p>
                         )}
                       </li>
                     )
@@ -214,40 +211,42 @@ export function DiagnosticsModal({ serial, onClose }: DiagnosticsModalProps) {
               )}
 
               {findings.length > 0 && (
-                <ul className="space-y-1.5">
+                <ul className="space-y-2">
                   {findings.map((finding, index) => (
                     <li
                       key={`${finding.title ?? 'finding'}-${index}`}
-                      className="rounded-md border border-amber-400/20 bg-amber-400/5 px-2 py-1.5 text-[11px]"
+                      className="rounded-xl bg-amber-500/10 px-3.5 py-2.5 text-[12px]"
                     >
-                      <p className="font-medium text-amber-200">{finding.title ?? '发现潜在问题'}</p>
+                      <p className="font-semibold text-amber-800 dark:text-amber-200">
+                        {finding.title ?? '发现潜在问题'}
+                      </p>
                       {(finding.message ?? finding.detail) && (
-                        <p className="mt-0.5 text-slate-400">{finding.message ?? finding.detail}</p>
+                        <p className="mt-0.5 text-[#6e6e73] dark:text-[#a1a1a6]">
+                          {finding.message ?? finding.detail}
+                        </p>
                       )}
-                      {finding.suggestion && <p className="mt-0.5 text-slate-500">建议：{finding.suggestion}</p>}
+                      {finding.suggestion && (
+                        <p className="mt-0.5 text-[#6e6e73] dark:text-[#a1a1a6]">建议：{finding.suggestion}</p>
+                      )}
                     </li>
                   ))}
                 </ul>
               )}
 
               {suggestions.length > 0 && (
-                <ul className="list-inside list-disc space-y-0.5 text-[11px] text-slate-400">
+                <ul className="list-inside list-disc space-y-1 text-[12px] text-[#6e6e73] dark:text-[#a1a1a6]">
                   {suggestions.map((suggestion, index) => (
                     <li key={`${suggestion}-${index}`}>{suggestion}</li>
                   ))}
                 </ul>
               )}
 
-              {visibleChecks.length === 0 && checks.length === 0 && findings.length === 0 && suggestions.length === 0 && (
-                <p className="rounded-lg border border-white/10 bg-white/[0.02] px-3 py-3 text-xs text-slate-400">
-                  后端未返回结构化诊断项，请参考下方排查指引。
-                </p>
-              )}
-
               {result && (
-                <details className="rounded-md border border-white/5 bg-black/20 px-2 py-1.5">
-                  <summary className="cursor-pointer text-[11px] text-slate-500">原始诊断数据</summary>
-                  <pre className="mt-1 max-h-40 overflow-auto whitespace-pre-wrap break-all font-mono text-[10px] text-slate-500">
+                <details className="surface-inset px-3 py-2">
+                  <summary className="cursor-pointer text-[12px] text-[#6e6e73] dark:text-[#a1a1a6]">
+                    查看原始诊断 JSON
+                  </summary>
+                  <pre className="mt-2 max-h-40 overflow-auto whitespace-pre-wrap break-all font-mono text-[11px] text-[#6e6e73] dark:text-[#a1a1a6]">
                     {JSON.stringify(result, null, 2)}
                   </pre>
                 </details>
@@ -257,12 +256,14 @@ export function DiagnosticsModal({ serial, onClose }: DiagnosticsModalProps) {
         </section>
 
         <section className="mt-5">
-          <h3 className="mb-2 text-xs font-semibold uppercase tracking-wider text-slate-400">国产 ROM 排查指引</h3>
-          <div className="space-y-2">
+          <h3 className="mb-2.5 text-[13px] font-semibold text-[#1d1d1f] dark:text-[#f5f5f7]">
+            国产 ROM 权限指引
+          </h3>
+          <div className="divide-y hairline-divider rounded-xl border border-black/[0.06] bg-black/[0.015] dark:border-white/[0.08] dark:bg-white/[0.02]">
             {GUIDE_ITEMS.map(item => (
-              <div key={item.rom} className="rounded-lg border border-white/5 bg-white/[0.02] px-3 py-2">
-                <p className="text-[11px] font-semibold text-slate-300">{item.rom}</p>
-                <ul className="mt-1 space-y-0.5 text-[11px] leading-relaxed text-slate-500">
+              <div key={item.rom} className="px-3.5 py-3">
+                <p className="text-[13px] font-medium text-[#1d1d1f] dark:text-[#f5f5f7]">{item.rom}</p>
+                <ul className="mt-1 space-y-0.5 text-[12px] leading-relaxed text-[#6e6e73] dark:text-[#a1a1a6]">
                   {item.steps.map(step => (
                     <li key={step}>· {step}</li>
                   ))}

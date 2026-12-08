@@ -3,6 +3,7 @@ import type { KeyboardEvent as ReactKeyboardEvent, PointerEvent as ReactPointerE
 import type { ControlApi } from '../hooks/useControl'
 import { useStreamPlayer } from '../hooks/useStreamPlayer'
 import type { StreamStatus } from '../hooks/useStreamPlayer'
+import { api } from '../lib/api'
 import { clamp01 } from '../lib/format'
 import type { DeviceInfo } from '../types/api'
 
@@ -22,36 +23,45 @@ const KEY_MAP: Record<string, { key: string; code: string }> = {
   ArrowRight: { key: 'ArrowRight', code: 'ArrowRight' },
 }
 
-const STATUS_LABEL: Record<StreamStatus, string> = {
-  idle: '未连接',
-  connecting: '连接中',
-  live: '实时',
-  reconnecting: '重连中',
-}
-
 const STATUS_DOT: Record<StreamStatus, string> = {
-  idle: 'bg-slate-500',
-  connecting: 'bg-amber-400 animate-pulse',
-  live: 'bg-emerald-400 animate-pulse',
-  reconnecting: 'bg-amber-400 animate-pulse',
+  idle: 'bg-[#86868b]',
+  connecting: 'bg-amber-500 animate-pulse',
+  live: 'bg-[#34c759]',
+  reconnecting: 'bg-amber-500 animate-pulse',
 }
 
 export function StreamPlayer({ device, control }: StreamPlayerProps) {
+  const [streamEnabled, setStreamEnabled] = useState(true)
   const [maxFps, setMaxFps] = useState(120)
   const [maxSize, setMaxSize] = useState(1600)
   const [bitRate, setBitRate] = useState(8000000)
   const [isFullscreen, setIsFullscreen] = useState(false)
 
-  const stream = useStreamPlayer(device.serial, { enabled: true, maxFps, maxSize, bitRate })
-  const { canvasRef, status, fps, resolution, codec, renderMode, error, reconnect } = stream
+  const stream = useStreamPlayer(device.serial, { enabled: streamEnabled, maxFps, maxSize, bitRate })
+  const { canvasRef, status, fps, resolution, renderMode, error, reconnect } = stream
 
   const containerRef = useRef<HTMLDivElement>(null)
   const activePointers = useRef<Set<number>>(new Set())
   const { sendTouch, sendScroll, sendKey, sendText } = control
 
+  // 暂停监控时清空画布残影，并在 WS 断开后立即通知后端回收 scrcpy 推流进程
+  useEffect(() => {
+    if (streamEnabled) return
+    activePointers.current.clear()
+    const canvas = canvasRef.current
+    if (canvas) {
+      const ctx = canvas.getContext('2d')
+      ctx?.clearRect(0, 0, canvas.width, canvas.height)
+    }
+    const timer = window.setTimeout(() => {
+      void api.pauseStreams(false).catch(() => undefined)
+    }, 150)
+    return () => window.clearTimeout(timer)
+  }, [streamEnabled, canvasRef])
+
   useEffect(() => {
     const canvas = canvasRef.current
-    if (!canvas) return
+    if (!canvas || !streamEnabled) return
     const onWheel = (event: WheelEvent) => {
       event.preventDefault()
       const rect = canvas.getBoundingClientRect()
@@ -65,7 +75,7 @@ export function StreamPlayer({ device, control }: StreamPlayerProps) {
     }
     canvas.addEventListener('wheel', onWheel, { passive: false })
     return () => canvas.removeEventListener('wheel', onWheel)
-  }, [canvasRef, sendScroll])
+  }, [canvasRef, sendScroll, streamEnabled])
 
   useEffect(() => {
     const onChange = () => setIsFullscreen(Boolean(document.fullscreenElement))
@@ -81,6 +91,7 @@ export function StreamPlayer({ device, control }: StreamPlayerProps) {
   }
 
   const handlePointerDown = (event: ReactPointerEvent<HTMLCanvasElement>) => {
+    if (!streamEnabled) return
     if (event.pointerType === 'mouse' && event.button !== 0) return
     event.preventDefault()
     event.currentTarget.focus()
@@ -91,7 +102,7 @@ export function StreamPlayer({ device, control }: StreamPlayerProps) {
   }
 
   const handlePointerMove = (event: ReactPointerEvent<HTMLCanvasElement>) => {
-    if (!activePointers.current.has(event.pointerId)) return
+    if (!streamEnabled || !activePointers.current.has(event.pointerId)) return
     const { x, y } = normalize(event)
     sendTouch('move', x, y, 0)
   }
@@ -104,6 +115,7 @@ export function StreamPlayer({ device, control }: StreamPlayerProps) {
   }
 
   const handleKeyDown = (event: ReactKeyboardEvent<HTMLCanvasElement>) => {
+    if (!streamEnabled) return
     if (event.ctrlKey || event.metaKey || event.altKey) return
     const mapped = KEY_MAP[event.key]
     if (mapped) {
@@ -127,39 +139,26 @@ export function StreamPlayer({ device, control }: StreamPlayerProps) {
     }
   }
 
-  const modeLabel = renderMode === 'h264' ? 'WebCodecs H.264' : renderMode === 'jpeg' ? 'JPEG 降级' : '等待画面'
-
   return (
     <section ref={containerRef} className="panel overflow-hidden">
-      <div className="flex flex-wrap items-center gap-2 border-b border-white/5 px-3 py-2">
+      {/* 顶栏精简为单行：设备名 + 实时指标 + 画质下拉 + 图标按钮 */}
+      <div className="flex flex-wrap items-center gap-2 border-b hairline-divider px-4 py-2.5">
         <div className="flex min-w-0 items-center gap-2">
-          <span className={`inline-block h-2 w-2 rounded-full ${STATUS_DOT[status]}`} />
-          <p className="truncate text-xs font-semibold text-slate-200">
+          <span className={`inline-block h-2 w-2 shrink-0 rounded-full ${STATUS_DOT[status]}`} />
+          <p className="truncate text-[14px] font-semibold tracking-[-0.01em] text-[#1d1d1f] dark:text-[#f5f5f7]">
             {device.brand ? `${device.brand} ` : ''}
-            {device.model || '设备实时画面'}
+            {device.model || '实时画面'}
           </p>
-          <span className="rounded bg-white/5 px-1.5 py-0.5 font-mono text-[10px] text-slate-500">
-            {device.serial}
+          <span className="font-mono text-[12px] tabular-nums text-[#6e6e73] dark:text-[#a1a1a6]">
+            {streamEnabled
+              ? `${fps} FPS${resolution ? ` · ${resolution.width}×${resolution.height}` : ''}`
+              : '已暂停监控'}
           </span>
         </div>
 
-        <div className="ml-auto flex flex-wrap items-center gap-1.5 text-[10px] text-slate-500">
-          <span className="rounded border border-white/10 bg-white/[0.03] px-1.5 py-0.5">{STATUS_LABEL[status]}</span>
-          <span className="rounded border border-white/10 bg-white/[0.03] px-1.5 py-0.5 font-mono text-cyan-300">
-            {fps} FPS
-          </span>
-          <span className="rounded border border-white/10 bg-white/[0.03] px-1.5 py-0.5 font-mono">
-            {resolution ? `${resolution.width}×${resolution.height}` : '—'}
-          </span>
-          <span className="hidden rounded border border-white/10 bg-white/[0.03] px-1.5 py-0.5 sm:inline">
-            {modeLabel}
-          </span>
-          <span className="hidden rounded border border-white/10 bg-white/[0.03] px-1.5 py-0.5 font-mono md:inline">
-            {codec ?? '—'}
-          </span>
-
+        <div className="ml-auto flex flex-wrap items-center gap-1.5">
           <select
-            className="rounded-md border border-white/10 bg-[#070d16] px-1.5 py-0.5 text-[10px] text-slate-300 focus:border-cyan-400/50 focus:outline-none"
+            className="rounded-lg border border-black/10 bg-black/[0.03] px-2 py-1 text-[12px] text-[#1d1d1f] focus:border-[#0071e3] focus:outline-none dark:border-white/10 dark:bg-white/[0.06] dark:text-[#f5f5f7]"
             value={maxFps}
             onChange={event => setMaxFps(Number(event.target.value))}
             aria-label="最大帧率"
@@ -171,38 +170,64 @@ export function StreamPlayer({ device, control }: StreamPlayerProps) {
             <option value={15}>15 FPS</option>
           </select>
           <select
-            className="rounded-md border border-white/10 bg-[#070d16] px-1.5 py-0.5 text-[10px] text-slate-300 focus:border-cyan-400/50 focus:outline-none"
+            className="rounded-lg border border-black/10 bg-black/[0.03] px-2 py-1 text-[12px] text-[#1d1d1f] focus:border-[#0071e3] focus:outline-none dark:border-white/10 dark:bg-white/[0.06] dark:text-[#f5f5f7]"
             value={maxSize}
             onChange={event => setMaxSize(Number(event.target.value))}
             aria-label="最大分辨率"
           >
-            <option value={1080}>流畅 1080</option>
-            <option value={1600}>高清 1600</option>
+            <option value={1080}>1080p</option>
+            <option value={1600}>1600p</option>
             <option value={0}>原画</option>
           </select>
           <select
-            className="rounded-md border border-white/10 bg-[#070d16] px-1.5 py-0.5 text-[10px] text-slate-300 focus:border-cyan-400/50 focus:outline-none"
+            className="rounded-lg border border-black/10 bg-black/[0.03] px-2 py-1 text-[12px] text-[#1d1d1f] focus:border-[#0071e3] focus:outline-none dark:border-white/10 dark:bg-white/[0.06] dark:text-[#f5f5f7]"
             value={bitRate}
             onChange={event => setBitRate(Number(event.target.value))}
             aria-label="码率"
           >
-            <option value={4000000}>4 Mbps</option>
-            <option value={8000000}>8 Mbps</option>
-            <option value={12000000}>12 Mbps</option>
+            <option value={4000000}>4M</option>
+            <option value={8000000}>8M</option>
+            <option value={12000000}>12M</option>
           </select>
 
-          <button type="button" className="btn px-2 py-0.5 text-[10px]" onClick={reconnect}>
-            重连
+          <button
+            type="button"
+            className={
+              streamEnabled
+                ? 'inline-flex items-center gap-1 rounded-lg border border-rose-500/25 bg-rose-500/[0.08] px-2.5 py-1 text-[12px] font-medium text-rose-600 transition-colors hover:bg-rose-500/[0.15] dark:border-rose-400/30 dark:bg-rose-500/15 dark:text-rose-300 dark:hover:bg-rose-500/25'
+                : 'inline-flex items-center gap-1 rounded-lg bg-[#0071e3] px-2.5 py-1 text-[12px] font-medium text-white transition-colors hover:bg-[#0077ed] dark:bg-[#0a84ff] dark:hover:bg-[#3196ff]'
+            }
+            title={streamEnabled ? '停止实时画面监控并释放推流' : '开启实时画面监控'}
+            onClick={() => setStreamEnabled(prev => !prev)}
+          >
+            {streamEnabled ? '停止监控' : '开启监控'}
           </button>
-          <button type="button" className="btn px-2 py-0.5 text-[10px]" onClick={toggleFullscreen}>
+
+          {streamEnabled && (
+            <button
+              type="button"
+              className="btn-subtle px-2 py-1 text-[12px]"
+              title="重新连接视频流"
+              onClick={reconnect}
+            >
+              重连
+            </button>
+          )}
+          <button
+            type="button"
+            className="btn-subtle px-2 py-1 text-[12px]"
+            title={isFullscreen ? '退出全屏' : '全屏查看'}
+            onClick={toggleFullscreen}
+          >
             {isFullscreen ? '退出全屏' : '全屏'}
           </button>
         </div>
       </div>
 
+      {/* 居中沉浸画面舞台 */}
       <div
-        className={`relative flex items-center justify-center bg-[#04070c] ${
-          isFullscreen ? 'h-[calc(100vh-45px)]' : 'h-[min(64vh,760px)]'
+        className={`relative flex items-center justify-center bg-[#0d0e11] p-3 ${
+          isFullscreen ? 'h-[calc(100vh-49px)]' : 'h-[min(70vh,780px)]'
         }`}
       >
         <canvas
@@ -210,7 +235,9 @@ export function StreamPlayer({ device, control }: StreamPlayerProps) {
           width={device.resolution.width || 1080}
           height={device.resolution.height || 2340}
           tabIndex={0}
-          className="max-h-full max-w-full cursor-crosshair touch-none select-none outline-none"
+          className={`max-h-full max-w-full rounded-xl shadow-[0_18px_50px_rgba(0,0,0,0.65)] touch-none select-none outline-none ${
+            streamEnabled ? 'cursor-crosshair' : 'cursor-default opacity-25'
+          }`}
           onPointerDown={handlePointerDown}
           onPointerMove={handlePointerMove}
           onPointerUp={handlePointerEnd}
@@ -220,28 +247,63 @@ export function StreamPlayer({ device, control }: StreamPlayerProps) {
           aria-label="手机实时画面，可点击、拖拽与键盘输入"
         />
 
-        {(status !== 'live' || renderMode === 'none') && (
-          <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center gap-2 bg-black/50">
-            {status !== 'live' && (
-              <span className="h-6 w-6 animate-spin rounded-full border-2 border-cyan-400/30 border-t-cyan-300" />
-            )}
-            <p className="text-xs text-slate-400">
-              {status === 'live' ? '已连接，等待视频帧…' : '正在建立视频流连接…'}
-            </p>
-            {status === 'reconnecting' && <p className="text-[10px] text-slate-600">连接中断，正在自动重连</p>}
+        {!streamEnabled ? (
+          <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 bg-black/55 px-6 text-center backdrop-blur-[2px]">
+            <div className="flex h-12 w-12 items-center justify-center rounded-2xl border border-white/10 bg-white/[0.08] text-white/80">
+              <svg viewBox="0 0 24 24" fill="none" className="h-6 w-6" stroke="currentColor" strokeWidth="1.7">
+                <rect x="7" y="3" width="10" height="18" rx="2.2" />
+                <path strokeLinecap="round" d="M4 4l16 16" />
+              </svg>
+            </div>
+            <div>
+              <p className="text-[14px] font-medium text-white">手机画面监控已暂停</p>
+              <p className="mt-1 text-[12px] text-white/60">
+                已停止 USB 视频推流，右侧快捷控制与锁屏解锁仍可正常使用
+              </p>
+            </div>
+            <button
+              type="button"
+              className="btn-primary mt-1"
+              onClick={() => setStreamEnabled(true)}
+            >
+              开启实时监控
+            </button>
           </div>
+        ) : (
+          (status !== 'live' || renderMode === 'none') && (
+            <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center gap-2.5 bg-black/45 backdrop-blur-[2px]">
+              {status !== 'live' && (
+                <span className="h-6 w-6 animate-spin rounded-full border-2 border-white/25 border-t-white" />
+              )}
+              <p className="text-[13px] text-white/85">
+                {status === 'live' ? '已连接，等待画面…' : '正在建立 USB 视频流…'}
+              </p>
+            </div>
+          )
         )}
 
-        {error && (
-          <div className="pointer-events-none absolute bottom-2 left-2 right-2 rounded-md border border-rose-400/30 bg-rose-500/15 px-2 py-1 text-[11px] text-rose-200">
+        {streamEnabled && error && (
+          <div className="pointer-events-none absolute bottom-3 left-3 right-3 rounded-xl border border-rose-400/30 bg-rose-950/85 px-3 py-2 text-[12px] text-rose-100 backdrop-blur-md">
             {error}
           </div>
         )}
       </div>
 
-      <div className="flex flex-wrap items-center gap-x-4 gap-y-1 border-t border-white/5 px-3 py-2 text-[10px] text-slate-600">
-        <span>鼠标：单击 / 拖拽操控手机，滚轮上下滑动</span>
-        <span>键盘：聚焦画面后可直接输入，Enter / 退格 / 方向键可用</span>
+      <div className="flex flex-wrap items-center justify-between gap-2 border-t hairline-divider px-4 py-2 text-[12px] text-[#86868b]">
+        <span>
+          {streamEnabled
+            ? '鼠标单击/拖拽操控 · 滚轮滑动 · 聚焦画面直接键盘输入'
+            : '画面推流已关闭，点击上方或画面中央「开启监控」可随时恢复'}
+        </span>
+        <span className="font-mono text-[11px]">
+          {!streamEnabled
+            ? '已暂停'
+            : renderMode === 'h264'
+              ? 'H.264 硬解'
+              : renderMode === 'jpeg'
+                ? 'JPEG 兜底'
+                : '等待流'}
+        </span>
       </div>
     </section>
   )

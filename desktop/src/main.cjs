@@ -1,4 +1,4 @@
-const { app, BrowserWindow, Menu, Tray, clipboard, dialog, ipcMain, nativeImage, shell } = require('electron')
+const { app, BrowserWindow, Menu, Tray, clipboard, dialog, ipcMain, nativeImage, nativeTheme, shell } = require('electron')
 const { spawn, execFile } = require('node:child_process')
 const crypto = require('node:crypto')
 const fs = require('node:fs')
@@ -435,13 +435,25 @@ function ensureTray() {
 
 function createWindow() {
   const iconPath = resolveAsset(process.platform === 'win32' ? 'icon.ico' : 'icon.png')
+  const isDark = nativeTheme.shouldUseDarkColors
   mainWindow = new BrowserWindow({
     width: 1440,
     height: 920,
     minWidth: 1024,
     minHeight: 680,
     title: 'USB 手机监控台',
-    backgroundColor: '#070b12',
+    backgroundColor: isDark ? '#111214' : '#f5f5f7',
+    autoHideMenuBar: true,
+    ...(process.platform === 'win32'
+      ? {
+          titleBarStyle: 'hidden',
+          titleBarOverlay: {
+            color: '#00000000',
+            symbolColor: isDark ? '#f5f5f7' : '#1d1d1f',
+            height: 52,
+          },
+        }
+      : {}),
     icon: fs.existsSync(iconPath) ? iconPath : undefined,
     webPreferences: {
       preload: path.join(__dirname, 'preload.cjs'),
@@ -562,6 +574,24 @@ ipcMain.handle('desktop:restart-backend', async event => {
   }
   await launchBackendAndNavigate()
   return { restarting: true }
+})
+ipcMain.handle('desktop:set-theme', (event, theme) => {
+  if (!isAppOriginEvent(event)) return
+  const isDark = theme === 'dark'
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    try {
+      mainWindow.setBackgroundColor(isDark ? '#111214' : '#f5f5f7')
+      if (process.platform === 'win32' && typeof mainWindow.setTitleBarOverlay === 'function') {
+        mainWindow.setTitleBarOverlay({
+          color: '#00000000',
+          symbolColor: isDark ? '#f5f5f7' : '#1d1d1f',
+          height: 52,
+        })
+      }
+    } catch {
+      // 忽略不支持动态标题栏的环境
+    }
+  }
 })
 
 const gotLock = app.requestSingleInstanceLock()

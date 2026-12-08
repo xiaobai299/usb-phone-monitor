@@ -16,4 +16,6 @@ contextBridge.exposeInMainWorld('desktopApp', {
   savePng: (defaultName, bytes) => ipcRenderer.invoke('desktop:save-png', { defaultName, bytes }),
   copyPng: bytes => ipcRenderer.invoke('desktop:copy-png', bytes),
   restartBackend: () => ipcRenderer.invoke('desktop:restart-backend'),
+  openLogs: () => ipcRenderer.invoke('desktop:open-logs'),
+  setTitleBarTheme: theme => ipcRenderer.invoke('desktop:set-theme', theme),
 })

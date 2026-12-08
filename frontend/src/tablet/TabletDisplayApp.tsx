@@ -15,12 +15,11 @@ import type {
   TouchMode,
 } from './types'
 
-const SHARPEN_ORDER: readonly SharpenMode[] = ['off', 'mild', 'strong']
-const SHARPEN_LABELS: Record<SharpenMode, string> = {
-  off: '锐化：关',
-  mild: '锐化：轻度',
-  strong: '锐化：强力',
-}
+const SHARPEN_ITEMS: ReadonlyArray<{ value: SharpenMode; label: string }> = [
+  { value: 'off', label: '关闭' },
+  { value: 'mild', label: '轻度' },
+  { value: 'strong', label: '强力' },
+]
 
 const LONG_PRESS_MS = 550
 const MOVE_CANCEL_PX = 10
@@ -608,19 +607,20 @@ export function TabletDisplayApp() {
     })
   }, [scheduleToolbarAutoHide, showToast])
 
-  const cycleSharpenMode = useCallback(() => {
-    scheduleToolbarAutoHide()
-    const idx = SHARPEN_ORDER.indexOf(stream.sharpen)
-    const next = SHARPEN_ORDER[(idx + 1) % SHARPEN_ORDER.length]
-    stream.setSharpenMode(next)
-    const label =
-      next === 'off'
-        ? '已关闭文字锐化（原画输出）'
-        : next === 'mild'
-          ? '已开启轻度文字锐化（GPU CAS）'
-          : '已开启强力文字锐化（GPU CAS）'
-    showToast(label)
-  }, [scheduleToolbarAutoHide, stream, showToast])
+  const selectSharpenMode = useCallback(
+    (next: SharpenMode) => {
+      scheduleToolbarAutoHide()
+      stream.setSharpenMode(next)
+      const label =
+        next === 'off'
+          ? '已关闭文字锐化（原画）'
+          : next === 'mild'
+            ? '已开启轻度文字锐化（GPU CAS）'
+            : '已开启强力文字锐化（GPU CAS）'
+      showToast(label)
+    },
+    [scheduleToolbarAutoHide, stream, showToast],
+  )
 
   const handleReconnect = useCallback(() => {
     scheduleToolbarAutoHide()
@@ -972,14 +972,14 @@ export function TabletDisplayApp() {
 
       {/* 可选左上角极简实时状态浮标 */}
       {!needsAuthScreen && showMiniHud && (
-        <div className="pointer-events-none fixed left-3 top-3 z-20 flex items-center gap-1.5 rounded-full border border-white/10 bg-[#070d17]/75 px-2.5 py-1 text-[10px] font-medium text-slate-200 backdrop-blur-md">
+        <div className="pointer-events-none fixed left-3.5 top-3.5 z-20 flex items-center gap-2 rounded-full border border-white/15 bg-[#1c1c1e]/80 px-3 py-1 text-[11px] font-medium text-[#f5f5f7] shadow-lg backdrop-blur-xl">
           <span className={`h-1.5 w-1.5 rounded-full ${dotClass}`} />
-          <span className="tabular-nums text-cyan-300">{stream.fps} FPS</span>
-          <span className="text-white/20">·</span>
-          <span className="tabular-nums text-slate-300">{latencyLabel}</span>
+          <span className="tabular-nums text-[#409cff]">{stream.fps} FPS</span>
+          <span className="text-white/25">·</span>
+          <span className="tabular-nums text-white/80">{latencyLabel}</span>
           {!effectiveTouchActive && (
             <>
-              <span className="text-white/20">·</span>
+              <span className="text-white/25">·</span>
               <span className="text-amber-300">锁触控</span>
             </>
           )}
@@ -993,14 +993,14 @@ export function TabletDisplayApp() {
           className="pointer-events-none fixed z-30 -translate-x-1/2 -translate-y-1/2"
           style={{ left: ripple.x, top: ripple.y }}
         >
-          <div className="flex h-12 w-12 items-center justify-center rounded-full border border-cyan-300/80 bg-cyan-400/20 text-[11px] font-medium text-cyan-100 shadow-[0_0_18px_rgba(34,211,238,0.45)] animate-ping" />
-          <span className="absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 whitespace-nowrap rounded-full bg-[#070d17]/90 px-2 py-0.5 text-[10px] font-medium text-cyan-200 ring-1 ring-cyan-400/40">
+          <div className="flex h-12 w-12 items-center justify-center rounded-full border border-[#409cff]/80 bg-[#0a84ff]/20 animate-ping" />
+          <span className="absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 whitespace-nowrap rounded-full bg-[#1c1c1e]/92 px-2.5 py-0.5 text-[11px] font-medium text-white ring-1 ring-white/20">
             {ripple.label}
           </span>
         </div>
       )}
 
-      {/* 右侧居中隐藏呼出把手（轻点或向左轻划展开快捷工具条，低透明度不遮挡画面） */}
+      {/* 右侧居中隐藏呼出把手 */}
       {!needsAuthScreen && !toolbarOpen && (
         <button
           type="button"
@@ -1010,14 +1010,14 @@ export function TabletDisplayApp() {
           onPointerUp={handleEdgePointerEnd}
           onPointerCancel={handleEdgePointerEnd}
           onClick={openToolbar}
-          className="fixed right-0 top-1/2 z-30 flex h-24 w-6 -translate-y-1/2 flex-col items-center justify-center gap-1.5 rounded-l-2xl bg-black/20 pl-1.5 pr-1 opacity-35 transition hover:bg-black/45 hover:opacity-95 active:opacity-100"
+          className="fixed right-0 top-1/2 z-30 flex h-24 w-6 -translate-y-1/2 flex-col items-center justify-center gap-1.5 rounded-l-2xl bg-black/25 pl-1.5 pr-1 opacity-40 backdrop-blur-md transition-opacity duration-150 hover:opacity-95 active:opacity-100"
         >
           <span className={`h-1.5 w-1.5 rounded-full ${dotClass}`} />
-          <span className="h-10 w-1 rounded-full bg-white/75 shadow-sm" />
+          <span className="h-10 w-1 rounded-full bg-white/80" />
         </button>
       )}
 
-      {/* 右侧玻璃拟态隐藏式悬浮快捷工具条 */}
+      {/* 右侧 Apple 磨砂质感隐藏式悬浮快捷工具条 */}
       {!needsAuthScreen && toolbarOpen && (
         <aside
           aria-label="副屏侧边快捷工具条"
@@ -1026,19 +1026,19 @@ export function TabletDisplayApp() {
             scheduleToolbarAutoHide()
           }}
           onClick={scheduleToolbarAutoHide}
-          className="fixed right-3 top-1/2 z-40 flex max-h-[calc(100dvh-1.5rem)] w-[272px] -translate-y-1/2 flex-col gap-2.5 overflow-y-auto rounded-2xl border border-white/15 bg-[#070d17]/92 p-3 text-xs text-slate-200 shadow-2xl shadow-black/75 backdrop-blur-xl"
+          className="fixed right-3.5 top-1/2 z-40 flex max-h-[calc(100dvh-1.5rem)] w-[280px] -translate-y-1/2 flex-col gap-3 overflow-y-auto rounded-[22px] border border-white/[0.14] bg-[#1c1c1e]/90 p-3.5 text-[12px] text-[#f5f5f7] shadow-[0_24px_64px_rgba(0,0,0,0.65)] backdrop-blur-2xl"
         >
           {/* 顶部状态与收起 */}
-          <div className="flex items-center justify-between gap-2 border-b border-white/10 pb-2">
+          <div className="flex items-center justify-between gap-2 border-b border-white/[0.1] pb-2.5">
             <div className="min-w-0">
-              <div className="flex items-center gap-1.5">
+              <div className="flex items-center gap-2">
                 <span className={`h-2 w-2 shrink-0 rounded-full ${dotClass}`} />
-                <span className="font-semibold text-slate-100">{statusLabel}</span>
-                <span className="rounded bg-white/10 px-1.5 py-0.5 text-[10px] text-cyan-200">
+                <span className="text-[13px] font-semibold text-white">{statusLabel}</span>
+                <span className="rounded-md bg-white/[0.1] px-1.5 py-0.5 text-[10px] font-medium text-[#66b2ff]">
                   {renderBadge}
                 </span>
               </div>
-              <p className="mt-0.5 font-mono text-[10px] text-slate-400 tabular-nums">
+              <p className="mt-0.5 font-mono text-[11px] tabular-nums text-[#a1a1a6]">
                 {stream.fps} FPS · {resolutionLabel} · {latencyLabel}
               </p>
             </div>
@@ -1046,7 +1046,7 @@ export function TabletDisplayApp() {
               type="button"
               aria-label="收起侧边工具条"
               onClick={closeToolbar}
-              className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border border-white/10 bg-white/[0.04] text-slate-300 transition hover:border-white/25 hover:text-white"
+              className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-white/[0.08] text-white/80 transition-colors hover:bg-white/[0.16] hover:text-white"
             >
               <svg className="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
                 <path strokeLinecap="round" strokeLinejoin="round" d="M9 6l6 6-6 6" />
@@ -1054,15 +1054,15 @@ export function TabletDisplayApp() {
             </button>
           </div>
 
-          {/* 核心快捷操作：触控锁 + 软键盘 + 文字锐化 + 画面比例 + FPS 角标 */}
-          <div className="grid grid-cols-2 gap-1.5">
+          {/* 核心快捷操作：触控锁 + 软键盘 + 画面比例 + FPS 角标 */}
+          <div className="grid grid-cols-2 gap-2">
             <button
               type="button"
               onClick={toggleTouchMode}
-              className={`flex items-center justify-center gap-1.5 rounded-xl border px-2.5 py-2 font-medium transition ${
+              className={`flex items-center justify-center gap-1.5 rounded-xl px-2.5 py-2 font-medium transition-colors ${
                 effectiveTouchActive
-                  ? 'border-cyan-400/50 bg-cyan-400/15 text-cyan-100'
-                  : 'border-amber-400/45 bg-amber-400/15 text-amber-100'
+                  ? 'bg-[#0a84ff] text-white'
+                  : 'bg-amber-500/20 text-amber-200 ring-1 ring-amber-400/35'
               }`}
             >
               <svg className="h-3.5 w-3.5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
@@ -1074,7 +1074,7 @@ export function TabletDisplayApp() {
             <button
               type="button"
               onClick={handleOpenKeyboard}
-              className="flex items-center justify-center gap-1.5 rounded-xl border border-white/10 bg-white/[0.05] px-2.5 py-2 font-medium text-slate-100 transition hover:border-cyan-400/45 hover:bg-cyan-400/10"
+              className="flex items-center justify-center gap-1.5 rounded-xl bg-white/[0.09] px-2.5 py-2 font-medium text-white transition-colors hover:bg-white/[0.15]"
             >
               <svg className="h-3.5 w-3.5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
                 <rect x="2.5" y="5.5" width="19" height="13" rx="2" />
@@ -1085,32 +1085,10 @@ export function TabletDisplayApp() {
 
             <button
               type="button"
-              onClick={cycleSharpenMode}
-              title={
-                stream.gpuSharpenReady
-                  ? '实时切换平板 GPU CAS 文字锐化（免重启）'
-                  : '当前环境未启用 WebGL，锐化选项已同步记录'
-              }
-              className={`col-span-2 flex items-center justify-center gap-1.5 rounded-xl border px-2.5 py-2 font-medium transition ${
-                stream.sharpen !== 'off'
-                  ? 'border-cyan-400/50 bg-cyan-400/15 text-cyan-100'
-                  : 'border-white/10 bg-white/[0.04] text-slate-200 hover:border-cyan-400/40'
-              }`}
-            >
-              <span>文字清晰 · {SHARPEN_LABELS[stream.sharpen]}</span>
-              {stream.gpuSharpenReady && (
-                <span className="rounded bg-white/10 px-1 py-0.5 font-mono text-[9px] text-cyan-200">
-                  GPU CAS
-                </span>
-              )}
-            </button>
-
-            <button
-              type="button"
               onClick={toggleFitMode}
-              className="flex items-center justify-center gap-1.5 rounded-xl border border-white/10 bg-white/[0.04] px-2.5 py-2 font-medium text-slate-200 transition hover:border-cyan-400/40"
+              className="flex items-center justify-center rounded-xl bg-white/[0.07] px-2.5 py-1.5 font-medium text-white/90 transition-colors hover:bg-white/[0.13]"
             >
-              <span>{fitMode === 'contain' ? '等比完整' : '铺满屏幕'}</span>
+              {fitMode === 'contain' ? '等比完整' : '铺满屏幕'}
             </button>
 
             <button
@@ -1119,54 +1097,78 @@ export function TabletDisplayApp() {
                 scheduleToolbarAutoHide()
                 setShowMiniHud(prev => !prev)
               }}
-              className={`flex items-center justify-center gap-1.5 rounded-xl border px-2.5 py-2 font-medium transition ${
+              className={`flex items-center justify-center rounded-xl px-2.5 py-1.5 font-medium transition-colors ${
                 showMiniHud
-                  ? 'border-emerald-400/45 bg-emerald-400/15 text-emerald-100'
-                  : 'border-white/10 bg-white/[0.04] text-slate-300 hover:border-cyan-400/40'
+                  ? 'bg-[#30d158]/22 text-[#30d158] ring-1 ring-[#30d158]/35'
+                  : 'bg-white/[0.07] text-white/85 hover:bg-white/[0.13]'
               }`}
             >
-              <span>{showMiniHud ? '角标：开' : 'FPS 角标'}</span>
+              {showMiniHud ? '角标：开' : 'FPS 角标'}
             </button>
           </div>
 
-          {/* 电脑常用快捷键 */}
-          <div className="space-y-1.5 rounded-xl border border-white/10 bg-white/[0.03] p-2">
-            <div className="flex items-center justify-between text-[10px] text-slate-400">
-              <span>电脑快捷指令</span>
-              <span className="font-mono">SendInput</span>
+          {/* 平板 GPU CAS 文字锐化三档分段控件 */}
+          <div className="space-y-1.5">
+            <div className="flex items-center justify-between text-[11px] text-[#a1a1a6]">
+              <span>文字锐化（实时）</span>
+              {stream.gpuSharpenReady && <span className="font-mono text-[10px] text-[#66b2ff]">GPU CAS</span>}
             </div>
+            <div className="grid grid-cols-3 rounded-xl bg-white/[0.08] p-[3px]">
+              {SHARPEN_ITEMS.map(item => {
+                const active = stream.sharpen === item.value
+                return (
+                  <button
+                    key={item.value}
+                    type="button"
+                    onClick={() => selectSharpenMode(item.value)}
+                    className={`rounded-[9px] py-1.5 text-[12px] font-medium transition-colors ${
+                      active
+                        ? 'bg-[#0a84ff] text-white shadow-sm'
+                        : 'text-[#a1a1a6] hover:text-white'
+                    }`}
+                  >
+                    {item.label}
+                  </button>
+                )
+              })}
+            </div>
+          </div>
+
+          {/* 电脑常用快捷键 */}
+          <div className="space-y-1.5">
+            <span className="block text-[11px] text-[#a1a1a6]">电脑快捷指令</span>
             <div className="grid grid-cols-3 gap-1.5">
               {SHORTCUT_ITEMS.map(item => (
                 <button
                   key={item.name}
                   type="button"
                   onClick={() => handleTriggerShortcut(item.name, item.label)}
-                  className="flex flex-col items-center rounded-lg border border-white/10 bg-white/[0.04] px-1.5 py-1.5 text-center transition hover:border-cyan-400/45 hover:bg-cyan-400/10 active:scale-95"
+                  className="flex flex-col items-center rounded-xl bg-white/[0.07] px-1.5 py-1.5 text-center transition-colors hover:bg-white/[0.14] active:scale-95"
                 >
-                  <span className="text-[11px] font-medium text-slate-100">{item.label}</span>
-                  <span className="font-mono text-[9px] text-slate-500">{item.hint}</span>
+                  <span className="text-[11px] font-medium text-white">{item.label}</span>
+                  <span className="font-mono text-[9px] text-[#8e8e93]">{item.hint}</span>
                 </button>
               ))}
             </div>
           </div>
 
           {/* 平板屏幕亮度调节 */}
-          <div className="space-y-1.5 rounded-xl border border-white/10 bg-white/[0.03] p-2.5">
-            <div className="flex items-center justify-between text-[10px]">
-              <span className="text-slate-300">
+          <div className="space-y-1.5 rounded-xl bg-white/[0.06] p-2.5">
+            <div className="flex items-center justify-between text-[11px]">
+              <span className="text-white/85">
                 {hasNativeBrightness ? '平板屏幕亮度' : '画面护眼亮度'}
               </span>
               <div className="flex items-center gap-1.5">
-                <span className="font-mono text-cyan-300">
+                <span className="font-mono tabular-nums text-[#66b2ff]">
                   {brightness < 0 ? '自动' : `${Math.round(brightness * 100)}%`}
                 </span>
                 {brightness >= 0 && (
                   <button
                     type="button"
                     onClick={() => handleBrightnessChange(-1)}
-                    className="rounded border border-white/15 px-1.5 py-0.5 text-[9px] text-slate-300 hover:border-cyan-400/40"
+                    className="rounded-md bg-white/[0.1] px-1.5 py-0.5 text-[10px] text-white/85 hover:bg-white/[0.18]"
                   >
-                    恢复自动
+                    自动
                   </button>
                 )}
               </div>
@@ -1178,18 +1180,18 @@ export function TabletDisplayApp() {
               step={0.05}
               value={brightness < 0 ? 1 : brightness}
               onChange={event => handleBrightnessChange(Number(event.target.value))}
-              className="w-full accent-cyan-400"
+              className="w-full accent-[#0a84ff]"
             />
           </div>
 
-          {/* 浏览器专属全屏/常亮 + 重连与令牌 */}
+          {/* 辅助操作行 */}
           <div className="flex flex-wrap gap-1.5">
             {!isNativeAppShell() && (
               <>
                 <button
                   type="button"
                   onClick={() => void toggleFullscreen()}
-                  className="flex-1 rounded-xl border border-white/10 bg-white/[0.04] px-2 py-1.5 text-[11px] text-slate-200 hover:border-cyan-400/40"
+                  className="flex-1 rounded-xl bg-white/[0.07] px-2 py-1.5 text-[11px] text-white/90 hover:bg-white/[0.14]"
                 >
                   {isFullscreen ? '退全屏' : '全屏'}
                 </button>
@@ -1197,10 +1199,10 @@ export function TabletDisplayApp() {
                   type="button"
                   onClick={() => void toggleWakeLock()}
                   title={wakeLockSupported ? '保持屏幕常亮' : '当前浏览器不支持 WakeLock'}
-                  className={`flex-1 rounded-xl border px-2 py-1.5 text-[11px] ${
+                  className={`flex-1 rounded-xl px-2 py-1.5 text-[11px] ${
                     wakeLockActive
-                      ? 'border-emerald-400/45 bg-emerald-400/15 text-emerald-100'
-                      : 'border-white/10 bg-white/[0.04] text-slate-200'
+                      ? 'bg-[#30d158]/22 text-[#30d158]'
+                      : 'bg-white/[0.07] text-white/90'
                   }`}
                 >
                   {wakeLockActive ? '已常亮' : '防息屏'}
@@ -1210,7 +1212,7 @@ export function TabletDisplayApp() {
             <button
               type="button"
               onClick={handleReconnect}
-              className="flex-1 rounded-xl border border-white/10 bg-white/[0.04] px-2 py-1.5 text-[11px] text-slate-200 hover:border-cyan-400/40"
+              className="flex-1 rounded-xl bg-white/[0.07] px-2 py-1.5 text-[11px] text-white/90 hover:bg-white/[0.14]"
             >
               重连
             </button>
@@ -1221,7 +1223,7 @@ export function TabletDisplayApp() {
                 setTokenInput(token)
                 setShowTokenModal(true)
               }}
-              className="rounded-xl border border-white/10 bg-white/[0.04] px-2.5 py-1.5 text-[11px] text-slate-300 hover:border-white/25"
+              className="rounded-xl bg-white/[0.07] px-3 py-1.5 text-[11px] text-white/85 hover:bg-white/[0.14]"
             >
               令牌
             </button>
@@ -1231,10 +1233,10 @@ export function TabletDisplayApp() {
           <button
             type="button"
             onClick={handleDisconnectAndCollapse}
-            className={`w-full rounded-xl border px-3 py-2 text-xs font-semibold transition ${
+            className={`w-full rounded-xl px-3 py-2 text-[12px] font-semibold transition-colors ${
               confirmDisconnect
-                ? 'border-rose-400 bg-rose-500/30 text-rose-50 shadow-lg shadow-rose-950/40'
-                : 'border-rose-400/35 bg-rose-500/15 text-rose-200 hover:border-rose-400/60 hover:bg-rose-500/25'
+                ? 'bg-[#ff453a] text-white'
+                : 'bg-[#ff453a]/18 text-[#ff6961] hover:bg-[#ff453a]/28'
             }`}
           >
             {confirmDisconnect ? '再次点击确认：停止并收起电脑副屏' : '断开并收起电脑副屏'}
@@ -1242,11 +1244,11 @@ export function TabletDisplayApp() {
         </aside>
       )}
 
-      {/* 底部悬浮软键盘输入条（将平板系统输入法文字实时发往电脑光标处） */}
+      {/* 底部悬浮软键盘输入条 */}
       {!needsAuthScreen && showKeyboardBar && (
         <div
           onPointerDown={e => e.stopPropagation()}
-          className="fixed bottom-3 left-1/2 z-40 w-[min(640px,calc(100dvw-1.5rem))] -translate-x-1/2 rounded-2xl border border-cyan-400/30 bg-[#070d17]/95 p-2.5 shadow-2xl shadow-black/80 backdrop-blur-xl"
+          className="fixed bottom-4 left-1/2 z-40 w-[min(640px,calc(100dvw-1.5rem))] -translate-x-1/2 rounded-2xl border border-white/[0.14] bg-[#1c1c1e]/92 p-2.5 shadow-2xl backdrop-blur-2xl"
         >
           <form onSubmit={handleKeyboardSubmit} className="flex items-center gap-2">
             <input
@@ -1254,37 +1256,40 @@ export function TabletDisplayApp() {
               type="text"
               value={keyboardText}
               onChange={event => setKeyboardText(event.target.value)}
-              placeholder="在此用平板输入法打字，点发送直接输入到电脑光标处…"
-              className="field min-w-0 flex-1 select-text py-2 text-xs"
+              placeholder="在此输入文字，点发送直达电脑光标处…"
+              className="min-w-0 flex-1 select-text rounded-xl border border-white/15 bg-black/35 px-3 py-2 text-[13px] text-white placeholder:text-white/45 focus:border-[#0a84ff] focus:outline-none"
             />
-            <button type="submit" className="btn-primary shrink-0 px-3.5 py-2 text-xs">
+            <button
+              type="submit"
+              className="shrink-0 rounded-xl bg-[#0a84ff] px-3.5 py-2 text-[12px] font-medium text-white hover:bg-[#3196ff]"
+            >
               发送
             </button>
             <button
               type="button"
               onClick={() => handleTriggerShortcut('enter', '回车')}
-              className="btn shrink-0 px-2.5 py-2 text-[11px]"
+              className="shrink-0 rounded-xl bg-white/[0.1] px-2.5 py-2 text-[12px] text-white/90 hover:bg-white/[0.16]"
             >
               回车
             </button>
             <button
               type="button"
               onClick={() => handleTriggerShortcut('backspace', '退格')}
-              className="btn shrink-0 px-2.5 py-2 text-[11px]"
+              className="shrink-0 rounded-xl bg-white/[0.1] px-2.5 py-2 text-[12px] text-white/90 hover:bg-white/[0.16]"
             >
               退格
             </button>
             <button
               type="button"
               onClick={() => handleTriggerShortcut('esc', 'Esc')}
-              className="btn shrink-0 px-2.5 py-2 text-[11px]"
+              className="shrink-0 rounded-xl bg-white/[0.1] px-2.5 py-2 text-[12px] text-white/90 hover:bg-white/[0.16]"
             >
               Esc
             </button>
             <button
               type="button"
               onClick={() => setShowKeyboardBar(false)}
-              className="btn shrink-0 px-2.5 py-2 text-[11px] text-slate-400"
+              className="shrink-0 rounded-xl px-2 py-2 text-[12px] text-white/60 hover:text-white"
             >
               关闭
             </button>
@@ -1294,7 +1299,7 @@ export function TabletDisplayApp() {
 
       {/* 轻量 Toast 提示 */}
       {toast && (
-        <div className="pointer-events-none fixed bottom-6 left-1/2 z-50 -translate-x-1/2 rounded-full border border-white/15 bg-[#070d17]/90 px-4 py-1.5 text-xs font-medium text-slate-100 shadow-lg backdrop-blur-md">
+        <div className="pointer-events-none fixed bottom-6 left-1/2 z-50 -translate-x-1/2 rounded-full border border-white/15 bg-[#1c1c1e]/92 px-4 py-1.5 text-[12px] font-medium text-white shadow-xl backdrop-blur-xl">
           {toast}
         </div>
       )}
@@ -1303,30 +1308,30 @@ export function TabletDisplayApp() {
       {showConnectingOverlay && (
         <div
           onPointerDown={e => e.stopPropagation()}
-          className="fixed inset-0 z-20 flex items-center justify-center bg-[#070b12]/80 p-6 backdrop-blur-sm"
+          className="fixed inset-0 z-20 flex items-center justify-center bg-[#111214]/82 p-6 backdrop-blur-md"
         >
-          <div className="w-full max-w-sm rounded-2xl border border-white/10 bg-[#0b1421]/95 p-6 text-center shadow-2xl">
-            <div className="mx-auto mb-4 flex h-12 w-12 items-center justify-center rounded-2xl border border-cyan-400/30 bg-cyan-400/10">
-              <div className="h-5 w-5 animate-spin rounded-full border-2 border-cyan-300/30 border-t-cyan-300" />
+          <div className="w-full max-w-sm rounded-[22px] border border-white/[0.12] bg-[#1c1c1e]/95 p-6 text-center shadow-2xl">
+            <div className="mx-auto mb-4 flex h-12 w-12 items-center justify-center rounded-2xl bg-[#0a84ff]/15">
+              <div className="h-5 w-5 animate-spin rounded-full border-2 border-[#0a84ff]/30 border-t-[#0a84ff]" />
             </div>
-            <h2 className="text-base font-semibold text-slate-100">
+            <h2 className="text-[16px] font-semibold text-white">
               {stream.status === 'reconnecting'
-                ? '连接已断开，正在自动重连…'
+                ? '连接已断开，正在重连…'
                 : stream.status === 'error'
                   ? '副屏连接发生异常'
                   : stream.status === 'live'
-                    ? '通道已就绪，等待电脑首帧画面…'
+                    ? '通道已就绪，等待首帧画面…'
                     : '正在连接电脑扩展副屏…'}
             </h2>
-            <p className="mt-2 text-xs leading-relaxed text-slate-400">
+            <p className="mt-2 text-[13px] leading-relaxed text-[#a1a1a6]">
               {stream.error ||
-                '请保持 USB 数据线连接稳定，确认电脑端「有线扩展副屏」会话处于运行状态。'}
+                '请保持 USB 数据线稳定，确认电脑端「有线副屏」处于运行状态。'}
             </p>
             <div className="mt-5 flex items-center justify-center gap-2.5">
               <button
                 type="button"
                 onClick={handleReconnect}
-                className="btn-primary px-4 py-2 text-xs"
+                className="rounded-xl bg-[#0a84ff] px-4 py-2 text-[13px] font-medium text-white hover:bg-[#3196ff]"
               >
                 立即重连
               </button>
@@ -1336,7 +1341,7 @@ export function TabletDisplayApp() {
                   setTokenInput(token)
                   setShowTokenModal(true)
                 }}
-                className="btn px-4 py-2 text-xs"
+                className="rounded-xl bg-white/[0.1] px-4 py-2 text-[13px] font-medium text-white/90 hover:bg-white/[0.16]"
               >
                 更换令牌
               </button>
@@ -1345,35 +1350,31 @@ export function TabletDisplayApp() {
         </div>
       )}
 
-      {/* 缺少令牌 / 鉴权失败（1008）/ 手动换令牌引导页 */}
+      {/* 缺少令牌 / 鉴权失败 / 手动换令牌引导页 */}
       {needsAuthScreen && (
         <div
           onPointerDown={e => e.stopPropagation()}
-          className="fixed inset-0 z-50 flex items-center justify-center bg-[#070b12]/95 p-5 backdrop-blur-md"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-[#111214]/95 p-5 backdrop-blur-xl"
         >
-          <div className="w-full max-w-md rounded-2xl border border-white/10 bg-[#0b1421] p-6 shadow-2xl shadow-black/60">
+          <div className="w-full max-w-md rounded-[22px] border border-white/[0.12] bg-[#1c1c1e] p-6 shadow-2xl">
             <div className="flex items-center justify-between gap-3">
-              <div className="flex items-center gap-2.5">
-                <div className="flex h-9 w-9 items-center justify-center rounded-xl border border-cyan-400/30 bg-cyan-400/10 text-cyan-300">
+              <div className="flex items-center gap-3">
+                <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-[#0a84ff] text-white">
                   <svg className="h-5 w-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8">
                     <rect x="2" y="4" width="20" height="14" rx="2" />
                     <path strokeLinecap="round" d="M8 21h8m-4-3v3" />
                   </svg>
                 </div>
                 <div>
-                  <h1 className="text-base font-semibold text-slate-100">
-                    有线扩展副屏 · 平板接收端
-                  </h1>
-                  <p className="text-[11px] text-slate-400">
-                    USB 低延迟硬件解码 · 精准触控反控
-                  </p>
+                  <h1 className="text-[16px] font-semibold text-white">有线扩展副屏</h1>
+                  <p className="text-[12px] text-[#a1a1a6]">USB 低延迟硬件解码 · 触控反控</p>
                 </div>
               </div>
               <span
                 className={`rounded-full px-2.5 py-0.5 text-[11px] font-medium ${
                   stream.status === 'unauthorized'
-                    ? 'border border-rose-500/40 bg-rose-500/15 text-rose-200'
-                    : 'border border-cyan-400/30 bg-cyan-400/10 text-cyan-200'
+                    ? 'bg-[#ff453a]/20 text-[#ff6961]'
+                    : 'bg-[#0a84ff]/20 text-[#66b2ff]'
                 }`}
               >
                 {stream.status === 'unauthorized' ? '鉴权失败' : '等待令牌'}
@@ -1381,34 +1382,32 @@ export function TabletDisplayApp() {
             </div>
 
             {stream.status === 'unauthorized' && (
-              <div className="mt-4 rounded-xl border border-rose-500/30 bg-rose-500/10 px-3.5 py-2.5 text-xs leading-relaxed text-rose-200">
+              <div className="mt-4 rounded-xl bg-[#ff453a]/15 px-3.5 py-2.5 text-[12px] leading-relaxed text-[#ff8a80]">
                 {stream.error ||
-                  '访问令牌无效或会话已重启，请在电脑端重新点击「在平板打开」或复制最新令牌。'}
+                  '访问令牌无效或会话已重启，请在电脑端重新点击「在平板打开」或粘贴最新令牌。'}
               </div>
             )}
 
             <form onSubmit={handleTokenSubmit} className="mt-4 space-y-3">
               <label className="block">
-                <span className="mb-1.5 block text-xs font-medium text-slate-300">
-                  副屏访问令牌（Token）
-                </span>
+                <span className="mb-1.5 block text-[12px] font-medium text-[#a1a1a6]">副屏访问令牌</span>
                 <input
                   type="text"
                   value={tokenInput}
                   onChange={e => setTokenInput(e.target.value)}
-                  placeholder="粘贴电脑端显示的 token，或通过电脑端一键拉起"
+                  placeholder="粘贴电脑端生成的 token，或通过电脑端一键拉起"
                   autoComplete="off"
                   autoCorrect="off"
                   autoCapitalize="off"
                   spellCheck={false}
-                  className="field select-text font-mono text-xs"
+                  className="w-full select-text rounded-xl border border-white/15 bg-black/35 px-3 py-2.5 font-mono text-[13px] text-white placeholder:text-white/40 focus:border-[#0a84ff] focus:outline-none"
                 />
               </label>
 
               <div className="flex items-center gap-2.5 pt-1">
                 <button
                   type="submit"
-                  className="btn-primary flex-1 py-2.5 text-xs"
+                  className="flex-1 rounded-xl bg-[#0a84ff] py-2.5 text-[13px] font-medium text-white hover:bg-[#3196ff]"
                 >
                   连接副屏
                 </button>
@@ -1416,22 +1415,13 @@ export function TabletDisplayApp() {
                   <button
                     type="button"
                     onClick={() => setShowTokenModal(false)}
-                    className="btn px-4 py-2.5 text-xs"
+                    className="rounded-xl bg-white/[0.1] px-4 py-2.5 text-[13px] font-medium text-white/90 hover:bg-white/[0.16]"
                   >
-                    返回画面
+                    返回
                   </button>
                 )}
               </div>
             </form>
-
-            <div className="mt-5 rounded-xl border border-white/5 bg-white/[0.02] p-3.5 text-[11px] leading-relaxed text-slate-400">
-              <p className="font-medium text-slate-300">快速连接步骤：</p>
-              <ol className="mt-1.5 list-decimal space-y-1 pl-4">
-                <li>用 USB 数据线连接 Android 平板并开启 USB 调试；</li>
-                <li>在电脑端启动「有线扩展副屏」并点击「在平板打开」；</li>
-                <li>如需手动连接，复制电脑端显示的访问令牌粘贴到上方即可。</li>
-              </ol>
-            </div>
           </div>
         </div>
       )}
