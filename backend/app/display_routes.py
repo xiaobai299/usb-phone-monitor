@@ -30,6 +30,7 @@ from .context import AppContext
 from .display_manager import DisplaySessionConfig
 from .display_monitors import build_vdd_resolution_snippet
 from .errors import ApiError, ErrorCode, fail, ok
+from .security import is_allowed_host, is_allowed_origin
 
 logger = logging.getLogger(__name__)
 
@@ -136,6 +137,11 @@ async def display_open_tablet(body: OpenTabletBody, ctx: Ctx) -> dict[str, Any]:
     return ok(await ctx.display.open_on_tablet(body.serial))
 
 
+@display_router.post("/api/display/tablet-token")
+async def display_tablet_token(ctx: Ctx) -> dict[str, Any]:
+    return ok(ctx.display.tablet_access_credentials())
+
+
 @display_router.post("/api/display/touch")
 async def display_touch(body: TouchToggleBody, ctx: Ctx) -> dict[str, Any]:
     return ok(ctx.display.set_touch_enabled(body.enabled))
@@ -201,8 +207,21 @@ async def _reject_ws_unauthorized(websocket: WebSocket) -> None:
         await websocket.close(code=1008)
 
 
+async def _guard_display_ws(websocket: WebSocket) -> bool:
+    ctx: AppContext = websocket.app.state.ctx  # type: ignore[attr-defined]
+    if not is_allowed_host(websocket.headers.get("host")):
+        await websocket.close(code=1008)
+        return False
+    if not is_allowed_origin(websocket.headers.get("origin"), ctx.settings.cors_origins):
+        await websocket.close(code=1008)
+        return False
+    return True
+
+
 @display_router.websocket("/ws/display/stream")
 async def ws_display_stream(websocket: WebSocket, token: str | None = Query(None)) -> None:
+    if not await _guard_display_ws(websocket):
+        return
     await websocket.accept()
     ctx: AppContext = websocket.app.state.ctx  # type: ignore[attr-defined]
     if not ctx.display.validate_token(token):
@@ -228,6 +247,8 @@ async def ws_display_stream(websocket: WebSocket, token: str | None = Query(None
 
 @display_router.websocket("/ws/display/input")
 async def ws_display_input(websocket: WebSocket, token: str | None = Query(None)) -> None:
+    if not await _guard_display_ws(websocket):
+        return
     await websocket.accept()
     ctx: AppContext = websocket.app.state.ctx  # type: ignore[attr-defined]
     if not ctx.display.validate_token(token):

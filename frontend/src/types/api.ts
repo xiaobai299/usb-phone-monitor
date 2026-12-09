@@ -173,8 +173,8 @@ export interface VirtualDisplayStatus {
 export interface DisplaySessionStatus {
   active: boolean
   sessionId: string
-  token: string
-  tabletUrl: string
+  token?: string
+  tabletUrl?: string
   monitor: DisplayMonitorInfo | null
   serial: string | null
   reverseActive: boolean

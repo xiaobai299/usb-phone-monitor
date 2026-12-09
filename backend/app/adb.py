@@ -19,6 +19,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from .errors import ApiError, ErrorCode
+from .security import redact_secrets
 
 logger = logging.getLogger(__name__)
 
@@ -104,7 +105,8 @@ class AdbClient:
         except asyncio.TimeoutError:
             proc.kill()
             await proc.wait()
-            raise AdbError(f"adb 命令超时（{limit}s）：{' '.join(cmd)}") from None
+            safe_cmd = redact_secrets(" ".join(cmd))
+            raise AdbError(f"adb 命令超时（{limit}s）：{safe_cmd}") from None
         return AdbResult(proc.returncode or 0, stdout, stderr)
 
     async def shell(

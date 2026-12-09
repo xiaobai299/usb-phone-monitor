@@ -145,17 +145,19 @@ class Diagnoser:
 
         session = self.scrcpy.get_session(serial)
         mode = self.scrcpy.status(serial)["mode"]
+        stream_detail = {
+            "scrcpy": f"H.264 直推（{session.video_width}x{session.video_height}）" if session else "",
+            "jpeg": "scrcpy 不可用，已降级为周期截图（JPEG）",
+            "mock": "Mock 模式：模拟视频帧，不产生真实 scrcpy 编码流",
+            "none": "尚未建立推流；打开前端预览即可自动启动",
+        }.get(mode, f"未知推流模式（{mode}）")
         report.checks.append(
             Check(
                 "stream",
                 "视频流通道",
-                "ok" if mode == "scrcpy" else "warn" if mode == "jpeg" else "warn",
-                {
-                    "scrcpy": f"H.264 直推（{session.video_width}x{session.video_height}）" if session else "",
-                    "jpeg": "scrcpy 不可用，已降级为周期截图（JPEG）",
-                    "none": "尚未建立推流；打开前端预览即可自动启动",
-                }[mode],
-                "" if mode == "scrcpy" else "安装/更新 scrcpy-server 以获得 H.264 低延迟画面",
+                "ok" if mode in {"scrcpy", "mock"} else "warn",
+                stream_detail,
+                "" if mode in {"scrcpy", "mock"} else "安装/更新 scrcpy-server 以获得 H.264 低延迟画面",
             )
         )
 

@@ -44,7 +44,7 @@ export function StreamPlayer({ device, control }: StreamPlayerProps) {
   const activePointers = useRef<Set<number>>(new Set())
   const { sendTouch, sendScroll, sendKey, sendText } = control
 
-  // 暂停监控时清空画布残影，并在 WS 断开后立即通知后端回收 scrcpy 推流进程
+  // 暂停监控时清空画布残影，并立即强制回收当前设备的 scrcpy 推流进程（消除宽限竞态）
   useEffect(() => {
     if (streamEnabled) return
     activePointers.current.clear()
@@ -53,11 +53,8 @@ export function StreamPlayer({ device, control }: StreamPlayerProps) {
       const ctx = canvas.getContext('2d')
       ctx?.clearRect(0, 0, canvas.width, canvas.height)
     }
-    const timer = window.setTimeout(() => {
-      void api.pauseStreams(false).catch(() => undefined)
-    }, 150)
-    return () => window.clearTimeout(timer)
-  }, [streamEnabled, canvasRef])
+    void api.pauseStreams(true, device.serial).catch(() => undefined)
+  }, [streamEnabled, device.serial, canvasRef])
 
   useEffect(() => {
     const canvas = canvasRef.current

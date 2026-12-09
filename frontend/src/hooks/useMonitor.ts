@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { api, WS_BASE } from '../lib/api'
+import { api, WS_BASE, wsAuthProtocols } from '../lib/api'
 import type { AlertItem, DeviceInfo, HealthInfo, MonitorStatus, UsbState } from '../types/api'
 
 const USB_STATES: UsbState[] = ['device', 'unauthorized', 'offline', 'disconnected']
@@ -212,7 +212,7 @@ export function useMonitor(): MonitorApi {
     const connect = () => {
       if (disposed) return
       setMonitorStatus('connecting')
-      socket = new WebSocket(`${WS_BASE}/ws/monitor`)
+      socket = new WebSocket(`${WS_BASE}/ws/monitor`, wsAuthProtocols())
 
       socket.onopen = () => {
         if (disposed) return

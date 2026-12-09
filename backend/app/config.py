@@ -32,6 +32,8 @@ import zipfile
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from .security import validate_cors_origins
+
 BACKEND_DIR = Path(__file__).resolve().parents[1]
 
 
@@ -229,7 +231,11 @@ class Settings:
     log_level: str = "INFO"
     static_dir: Path | None = None
     shutdown_token: str = ""
-    app_version: str = "1.5.0"
+    api_token: str = ""
+    app_version: str = "1.5.1"
+
+    def __post_init__(self) -> None:
+        self.cors_origins = validate_cors_origins(self.cors_origins)
 
     @property
     def scrcpy_ready(self) -> bool:
@@ -261,4 +267,5 @@ class Settings:
             log_level=os.environ.get("UPHONE_LOG_LEVEL", "INFO").upper(),
             static_dir=find_static_dir(),
             shutdown_token=os.environ.get("UPHONE_SHUTDOWN_TOKEN", "").strip(),
+            api_token=os.environ.get("UPHONE_API_TOKEN", "").strip(),
         )

@@ -25,6 +25,16 @@ const THEME_LABEL: Record<ThemePreference, string> = {
   dark: '深色外观',
 }
 
+function formatAdbVersion(raw: string | null | undefined): string {
+  if (!raw) return '就绪'
+  const match = raw.match(/\b(\d+\.\d+\.\d+)\b/)
+  if (match) {
+    const isMock = /\bmock\b/i.test(raw)
+    return isMock ? `v${match[1]} (mock)` : `v${match[1]}`
+  }
+  return raw
+}
+
 function ThemeIcon({ pref }: { pref: ThemePreference }) {
   if (pref === 'light') {
     return (
@@ -186,7 +196,7 @@ export function Header({
                       title={health?.adbAvailable ? health.adbVersion || '就绪' : '未检测到'}
                       className="min-w-0 truncate text-right tabular-nums text-[#1d1d1f] dark:text-[#f5f5f7]"
                     >
-                      {health?.adbAvailable ? health.adbVersion || '就绪' : '未检测到'}
+                      {health?.adbAvailable ? formatAdbVersion(health.adbVersion) : '未检测到'}
                     </dd>
                   </div>
                   <div className="flex items-center justify-between gap-3">

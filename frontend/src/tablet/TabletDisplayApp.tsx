@@ -118,9 +118,27 @@ function createInitialGestureState(): GestureState {
   }
 }
 
+function stripTokenFromUrl(): void {
+  if (typeof window === 'undefined') return
+  try {
+    const url = new URL(window.location.href)
+    if (url.searchParams.has('token')) {
+      url.searchParams.delete('token')
+      window.history.replaceState(null, '', url.toString())
+    }
+  } catch {
+    // 忽略特殊环境 history 限制
+  }
+}
+
 function readTokenFromUrl(): string {
   if (typeof window === 'undefined') return ''
-  return new URLSearchParams(window.location.search).get('token')?.trim() ?? ''
+  const raw = new URLSearchParams(window.location.search).get('token')?.trim() ?? ''
+  if (raw) {
+    // 读取入内存后立即从地址栏清除明文 token，避免留存在历史记录/截图中
+    stripTokenFromUrl()
+  }
+  return raw
 }
 
 function isNativeAppShell(): boolean {
@@ -128,19 +146,9 @@ function isNativeAppShell(): boolean {
   return new URLSearchParams(window.location.search).get('app') === '1'
 }
 
-function syncTokenToUrl(nextToken: string): void {
-  if (typeof window === 'undefined') return
-  try {
-    const url = new URL(window.location.href)
-    if (nextToken) {
-      url.searchParams.set('token', nextToken)
-    } else {
-      url.searchParams.delete('token')
-    }
-    window.history.replaceState(null, '', url.toString())
-  } catch {
-    // 忽略特殊环境 history 限制
-  }
+function syncTokenToUrl(_nextToken: string): void {
+  // 令牌仅保活在内存状态中，绝不写回地址栏
+  stripTokenFromUrl()
 }
 
 function clamp01(value: number): number {

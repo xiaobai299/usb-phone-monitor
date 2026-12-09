@@ -27,6 +27,14 @@ from .context import AppContext
 from .display_routes import display_router
 from .errors import ApiError, ErrorCode, error_response, ok
 from .routes import router
+from .security import (
+    SecretRedactingFilter,
+    extract_http_api_token,
+    is_allowed_host,
+    is_allowed_origin,
+    validate_cors_origins,
+    verify_api_token,
+)
 
 
 class _QuietPollingAccessFilter(logging.Filter):
@@ -63,6 +71,12 @@ def configure_logging(level: str = "INFO") -> None:
     access_logger = logging.getLogger("uvicorn.access")
     if not any(isinstance(f, _QuietPollingAccessFilter) for f in access_logger.filters):
         access_logger.addFilter(_QuietPollingAccessFilter())
+    for target_logger in (logging.getLogger(), access_logger, logging.getLogger("uvicorn.error")):
+        if not any(isinstance(f, SecretRedactingFilter) for f in target_logger.filters):
+            target_logger.addFilter(SecretRedactingFilter())
+        for handler in target_logger.handlers:
+            if not any(isinstance(f, SecretRedactingFilter) for f in handler.filters):
+                handler.addFilter(SecretRedactingFilter())
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
@@ -88,9 +102,36 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     )
     app.state.ctx = context
 
+    cors_origins = validate_cors_origins(settings.cors_origins)
+
+    @app.middleware("http")
+    async def _local_security_guard(request: Request, call_next):
+        if not is_allowed_host(request.headers.get("host")):
+            return JSONResponse(
+                status_code=403,
+                content={"code": ErrorCode.BAD_REQUEST, "data": {}, "message": "拒绝非本机回环 Host 访问"},
+            )
+        if not is_allowed_origin(request.headers.get("origin"), cors_origins):
+            return JSONResponse(
+                status_code=403,
+                content={"code": ErrorCode.BAD_REQUEST, "data": {}, "message": "拒绝未授权的来源 Origin"},
+            )
+        path = request.url.path
+        if (
+            request.method != "OPTIONS"
+            and path.startswith("/api/")
+            and path not in {"/api/system/health", "/api/system/shutdown"}
+            and not verify_api_token(extract_http_api_token(request), settings.api_token)
+        ):
+            return JSONResponse(
+                status_code=401,
+                content={"code": ErrorCode.BAD_REQUEST, "data": {}, "message": "缺少或无效的本地引擎访问密钥"},
+            )
+        return await call_next(request)
+
     app.add_middleware(
         CORSMiddleware,
-        allow_origins=list(settings.cors_origins),
+        allow_origins=list(cors_origins),
         allow_credentials=True,
         allow_methods=["*"],
         allow_headers=["*"],

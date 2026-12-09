@@ -35,6 +35,25 @@ export function isDesktopEnvironment(): boolean {
   return typeof window !== 'undefined' && Boolean(window.desktopApp?.isDesktop)
 }
 
+let cachedDesktopToken: string | null = null
+
+export function getDesktopApiToken(): string {
+  if (typeof window === 'undefined') return ''
+  if (cachedDesktopToken !== null) return cachedDesktopToken
+  try {
+    const raw = window.desktopApp?.getApiToken?.() ?? ''
+    cachedDesktopToken = typeof raw === 'string' ? raw.trim() : ''
+  } catch {
+    cachedDesktopToken = ''
+  }
+  return cachedDesktopToken
+}
+
+export function wsAuthProtocols(): string[] | undefined {
+  const token = getDesktopApiToken()
+  return token ? [`uphone-auth.${token}`] : undefined
+}
+
 export class ApiError extends Error {
   readonly code: number
 
@@ -47,11 +66,13 @@ export class ApiError extends Error {
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   let response: Response
+  const apiToken = getDesktopApiToken()
   try {
     response = await fetch(`${API_BASE}${path}`, {
       ...init,
       headers: {
         'Content-Type': 'application/json',
+        ...(apiToken ? { 'X-Uphone-Token': apiToken } : {}),
         ...(init?.headers ?? {}),
       },
     })
@@ -122,12 +143,21 @@ export const api = {
       body: JSON.stringify({ text, paste }),
     }),
 
-  screenshotUrl: (serial: string) => `${API_BASE}${devicePath(serial, '/screenshot')}`,
+  screenshotUrl: (serial: string) => {
+    const token = getDesktopApiToken()
+    const base = `${API_BASE}${devicePath(serial, '/screenshot')}`
+    return token ? `${base}?apiToken=${encodeURIComponent(token)}` : base
+  },
 
-  pauseStreams: (force = false) =>
+  pauseStreams: (force = false, serial?: string | null) =>
     request<{ paused: string[]; count: number }>('/api/streams/pause', {
       method: 'POST',
-      body: JSON.stringify({ force }),
+      body: JSON.stringify(serial ? { force, serial } : { force }),
+    }),
+
+  displayTabletToken: () =>
+    request<{ token: string; tabletUrl: string }>('/api/display/tablet-token', {
+      method: 'POST',
     }),
 
   displayMonitors: () => request<DisplayOverview>('/api/display/monitors'),

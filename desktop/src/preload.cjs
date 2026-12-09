@@ -13,6 +13,7 @@ contextBridge.exposeInMainWorld('desktopSplash', {
 
 contextBridge.exposeInMainWorld('desktopApp', {
   isDesktop: true,
+  getApiToken: () => ipcRenderer.sendSync('desktop:get-api-token-sync'),
   savePng: (defaultName, bytes) => ipcRenderer.invoke('desktop:save-png', { defaultName, bytes }),
   copyPng: bytes => ipcRenderer.invoke('desktop:copy-png', bytes),
   restartBackend: () => ipcRenderer.invoke('desktop:restart-backend'),

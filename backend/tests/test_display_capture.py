@@ -516,7 +516,8 @@ def test_manager_mock_lifecycle_token_touch_and_stream(monkeypatch: pytest.Monke
         # 停止并清理
         stopped = await mgr.stop_session()
         assert stopped["active"] is False
-        assert stopped["token"] == ""
+        assert "token" not in stopped
+        assert "tabletUrl" not in stopped
         assert stopped["reverseActive"] is False
         assert mgr.validate_token(token) is False
         mgr.unsubscribe(q)

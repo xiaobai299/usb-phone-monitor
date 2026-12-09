@@ -40,13 +40,18 @@ public class MainActivity extends Activity {
     private static final String PREFS_NAME = "uphone_display_prefs";
     private static final String KEY_LAST_URL = "last_url";
     private static final long BACK_EXIT_WINDOW_MS = 2000L;
+    private static final long REBUILD_WINDOW_MS = 60_000L;
+    private static final int MAX_REBUILDS_PER_WINDOW = 3;
 
     private FrameLayout rootLayout;
     private WebView webView;
     private String currentUrl = "";
     private String pendingLoadUrl = null;
     private boolean pendingShowWaiting = false;
+    private boolean pendingRebuild = false;
     private boolean isActivityResumed = false;
+    private long rebuildWindowStartMs = 0L;
+    private int rebuildCountInWindow = 0;
     private float targetRefreshHz = 120.0f;
     private long lastBackPressAt = 0L;
 
@@ -147,20 +152,43 @@ public class MainActivity extends Activity {
 
             @Override
             public boolean onRenderProcessGone(WebView view, RenderProcessGoneDetail detail) {
-                // 联想 ZUI 等系统在息屏/后台拦截或回收 WebView 渲染子进程时，自动销毁重建并重连，避免永久黑屏
+                // 联想 ZUI 等系统在息屏/后台拦截或回收 WebView 渲染子进程时：
+                // 后台状态下不立即新建进程（防止循环被杀耗电），延后到 onResume() 前台重建并限流退避
                 final String reloadUrl = currentUrl;
                 runOnUiThread(() -> {
                     if (isFinishing() || isDestroyed()) {
                         return;
                     }
-                    createAndAttachWebView();
-                    if (isAllowedLocalUrl(reloadUrl)) {
-                        if (isActivityResumed) {
-                            webView.onResume();
-                            webView.loadUrl(reloadUrl);
-                        } else {
+                    if (webView != null) {
+                        rootLayout.removeView(webView);
+                        webView.destroy();
+                        webView = null;
+                    }
+                    if (!isActivityResumed) {
+                        pendingRebuild = true;
+                        if (isAllowedLocalUrl(reloadUrl)) {
                             pendingLoadUrl = reloadUrl;
+                        } else {
+                            pendingShowWaiting = true;
                         }
+                        return;
+                    }
+                    long now = SystemClock.uptimeMillis();
+                    if (rebuildWindowStartMs == 0L || now - rebuildWindowStartMs > REBUILD_WINDOW_MS) {
+                        rebuildWindowStartMs = now;
+                        rebuildCountInWindow = 0;
+                    }
+                    rebuildCountInWindow += 1;
+                    createAndAttachWebView();
+                    if (rebuildCountInWindow > MAX_REBUILDS_PER_WINDOW) {
+                        showWaitingPage("渲染进程连续异常重启，请关闭应用后重新从电脑端拉起", "");
+                        return;
+                    }
+                    if (isAllowedLocalUrl(reloadUrl)) {
+                        webView.onResume();
+                        webView.loadUrl(reloadUrl);
+                    } else {
+                        showWaitingPage("等待电脑端启动有线副屏", "");
                     }
                 });
                 return true;
@@ -191,7 +219,8 @@ public class MainActivity extends Activity {
         isActivityResumed = true;
         applyHighRefreshRate();
         enterImmersiveMode();
-        if (webView == null) {
+        if (webView == null || pendingRebuild) {
+            pendingRebuild = false;
             createAndAttachWebView();
         }
         if (webView != null) {
@@ -289,7 +318,34 @@ public class MainActivity extends Activity {
             return false;
         }
         String trimmed = url.trim();
-        return trimmed.startsWith("http://127.0.0.1:") || trimmed.startsWith("http://localhost:");
+        if (trimmed.isEmpty()) {
+            return false;
+        }
+        Uri uri;
+        try {
+            uri = Uri.parse(trimmed);
+        } catch (Exception ignored) {
+            return false;
+        }
+        if (uri == null) {
+            return false;
+        }
+        String scheme = uri.getScheme();
+        if (!"http".equalsIgnoreCase(scheme) && !"https".equalsIgnoreCase(scheme)) {
+            return false;
+        }
+        // 拒绝 userinfo（如 http://localhost:80@evil.com 绕过）
+        if (uri.getUserInfo() != null && !uri.getUserInfo().isEmpty()) {
+            return false;
+        }
+        String host = uri.getHost();
+        if (host == null) {
+            return false;
+        }
+        if (!"127.0.0.1".equalsIgnoreCase(host) && !"localhost".equalsIgnoreCase(host)) {
+            return false;
+        }
+        return uri.getPort() > 0;
     }
 
     private String appendAppFlag(String raw) {

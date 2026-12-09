@@ -38,6 +38,7 @@ from .context import AppContext
 from .device_monitor import DeviceMonitor
 from .errors import ApiError, ErrorCode, error_response, fail, ok
 from .scrcpy_protocol import MSG_CONFIG, MSG_JPEG, MSG_VIDEO
+from .security import extract_ws_api_token, is_allowed_host, is_allowed_origin, verify_api_token
 from .unlock import UnlockRequest
 
 logger = logging.getLogger(__name__)
@@ -77,6 +78,7 @@ class ClipboardBody(BaseModel):
 
 class PauseStreamsBody(BaseModel):
     force: bool = False
+    serial: str | None = None
 
 
 # ---------------------------------------------------------------------- 健康
@@ -131,7 +133,8 @@ async def list_devices(ctx: Ctx, scan: bool = False) -> dict[str, Any]:
 @router.post("/api/streams/pause")
 async def pause_streams(ctx: Ctx, body: PauseStreamsBody | None = None) -> dict[str, Any]:
     force = bool(body.force) if body is not None else False
-    paused = await ctx.scrcpy.pause_idle_streams(force=force)
+    serial = body.serial.strip() if (body is not None and body.serial) else None
+    paused = await ctx.scrcpy.pause_idle_streams(force=force, serial=serial)
     return ok({"paused": paused, "count": len(paused)})
 
 
@@ -203,10 +206,28 @@ async def screenshot(serial: str, ctx: Ctx, format: str = Query("png", pattern="
     )
 
 
+async def _accept_authorized_ws(websocket: WebSocket) -> bool:
+    """校验本机 Host、Origin 与进程级共享密钥，通过后再接受 WebSocket 握手。"""
+    ctx: AppContext = websocket.app.state.ctx  # type: ignore[attr-defined]
+    if not is_allowed_host(websocket.headers.get("host")):
+        await websocket.close(code=1008)
+        return False
+    if not is_allowed_origin(websocket.headers.get("origin"), ctx.settings.cors_origins):
+        await websocket.close(code=1008)
+        return False
+    provided, subproto = extract_ws_api_token(websocket)
+    if not verify_api_token(provided, ctx.settings.api_token):
+        await websocket.close(code=1008)
+        return False
+    await websocket.accept(subprotocol=subproto)
+    return True
+
+
 # ---------------------------------------------------------------------- WS 监控
 @router.websocket("/ws/monitor")
 async def ws_monitor(websocket: WebSocket) -> None:
-    await websocket.accept()
+    if not await _accept_authorized_ws(websocket):
+        return
     ctx: AppContext = websocket.app.state.ctx  # type: ignore[attr-defined]
     queue = ctx.bus.subscribe()
     try:
@@ -257,7 +278,8 @@ async def ws_stream(
     maxSize: int | None = Query(None, ge=0, le=4096),
     bitRate: int | None = Query(None, ge=100_000, le=50_000_000),
 ) -> None:
-    await websocket.accept()
+    if not await _accept_authorized_ws(websocket):
+        return
     ctx: AppContext = websocket.app.state.ctx  # type: ignore[attr-defined]
     target_fps = maxFps if maxFps is not None else ctx.settings.max_fps
     target_size = maxSize if maxSize is not None else ctx.settings.max_size
@@ -335,7 +357,8 @@ async def _ws_fail(websocket: WebSocket, error: ApiError) -> None:
 # ---------------------------------------------------------------------- WS 控制
 @router.websocket("/ws/control/{serial}")
 async def ws_control(websocket: WebSocket, serial: str) -> None:
-    await websocket.accept()
+    if not await _accept_authorized_ws(websocket):
+        return
     ctx: AppContext = websocket.app.state.ctx  # type: ignore[attr-defined]
     try:
         ctx.monitor.require_device(serial)

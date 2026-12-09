@@ -19,7 +19,9 @@ import {
 } from '../lib/frames'
 import { getEncodedVideoChunkCtor, getVideoDecoderCtor } from '../types/webcodecs'
 import type { WcVideoDecoder, WcVideoFrame } from '../types/webcodecs'
-import { WS_BASE } from '../lib/api'
+import { WS_BASE, wsAuthProtocols } from '../lib/api'
+
+const MAX_RECONNECT_ATTEMPTS = 25
 
 export type StreamStatus = 'idle' | 'connecting' | 'live' | 'reconnecting'
 
@@ -319,7 +321,7 @@ export function useStreamPlayer(serial: string | null, options: StreamOptions): 
     const connect = () => {
       if (disposed) return
       if (attempt > 0) setStatus('reconnecting')
-      socket = new WebSocket(url)
+      socket = new WebSocket(url, wsAuthProtocols())
       socket.binaryType = 'arraybuffer'
       socket.onopen = () => {
         if (disposed) return
@@ -329,9 +331,14 @@ export function useStreamPlayer(serial: string | null, options: StreamOptions): 
       socket.onmessage = handleMessage
       socket.onclose = () => {
         if (disposed) return
-        setStatus('reconnecting')
         resetDecoder()
         attempt += 1
+        if (attempt > MAX_RECONNECT_ATTEMPTS) {
+          setStatus('idle')
+          setError('视频流多次重连失败，请点击右上角「重连」手动重试')
+          return
+        }
+        setStatus('reconnecting')
         const delay = Math.min(800 * 2 ** Math.min(attempt, 4), 6000)
         retryTimer = window.setTimeout(connect, delay)
       }

@@ -41,7 +41,18 @@ export function useTheme() {
     }
     setSystemTheme(mq.matches ? 'dark' : 'light')
     mq.addEventListener('change', onChange)
-    return () => mq.removeEventListener('change', onChange)
+    const onStorage = (event: StorageEvent) => {
+      if (event.key !== THEME_STORAGE_KEY) return
+      const next = event.newValue
+      if (next === 'light' || next === 'dark' || next === 'system') {
+        setPreferenceState(next)
+      }
+    }
+    window.addEventListener('storage', onStorage)
+    return () => {
+      mq.removeEventListener('change', onChange)
+      window.removeEventListener('storage', onStorage)
+    }
   }, [])
 
   useEffect(() => {

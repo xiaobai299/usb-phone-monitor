@@ -650,26 +650,27 @@ class ScrcpyManager:
             return
 
     # ------------------------------------------------------------------ 空闲回收
-    async def pause_idle_streams(self, *, force: bool = False) -> list[str]:
-        """立即暂停所有无观看端（或 force=True 时全部）的手机推流，降低发热与 USB 带宽占用。"""
-        candidates = sorted(
+    async def pause_idle_streams(self, *, force: bool = False, serial: str | None = None) -> list[str]:
+        """立即暂停无观看端（或 force=True 时全部/指定设备）的手机推流，降低发热与 USB 带宽占用。"""
+        all_candidates = sorted(
             set(self.sessions) | set(self._jpeg_tasks) | set(self._mock_tasks) | set(self._idle_tasks)
         )
+        candidates = [s for s in all_candidates if s == serial] if serial else all_candidates
         paused: list[str] = []
-        for serial in candidates:
-            if not force and self.streams.subscriber_count(serial) > 0:
+        for target in candidates:
+            if not force and self.streams.subscriber_count(target) > 0:
                 continue
-            idle_task = self._idle_tasks.pop(serial, None)
+            idle_task = self._idle_tasks.pop(target, None)
             if idle_task is not None and not idle_task.done():
                 idle_task.cancel()
             has_active = (
-                serial in self.sessions
-                or serial in self._jpeg_tasks
-                or serial in self._mock_tasks
+                target in self.sessions
+                or target in self._jpeg_tasks
+                or target in self._mock_tasks
             )
             if has_active:
-                await self.stop_stream(serial)
-                paused.append(serial)
+                await self.stop_stream(target)
+                paused.append(target)
         if paused:
             logger.info("已立即暂停后台手机推流：%s", ", ".join(paused))
         return paused

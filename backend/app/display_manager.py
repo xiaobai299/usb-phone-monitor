@@ -72,7 +72,7 @@ _MAX_MAX_WIDTH = 7680
 AUTO_VIRTUAL_MONITOR_ID = "auto-virtual"
 _VIRTUAL_MOUNT_TIMEOUT_SEC = 3.5
 _VIRTUAL_MOUNT_POLL_SEC = 0.2
-_BUNDLED_DISPLAY_APK_VERSION_CODE = 6
+_BUNDLED_DISPLAY_APK_VERSION_CODE = 7
 _APK_VERSION_CODE_RE = re.compile(r"\bversionCode=(\d+)\b")
 
 
@@ -872,13 +872,11 @@ class ExtendDisplayManager:
             "session": self.status(),
         }
 
-    def status(self) -> dict[str, Any]:
-        """返回与 ``docs/DISPLAY_PROTOCOL.md`` 第 4 节完全对齐的 ``session`` 对象。"""
-        return {
+    def status(self, *, include_secret: bool = False) -> dict[str, Any]:
+        """返回副屏会话状态；默认不回传明文 ``token`` / ``tabletUrl``，防无鉴权读取。"""
+        payload: dict[str, Any] = {
             "active": self._active,
             "sessionId": self._session_id,
-            "token": self._token,
-            "tabletUrl": self._tablet_url,
             "monitor": self._monitor.to_api() if self._monitor is not None else None,
             "serial": self._serial,
             "reverseActive": self._reverse_active,
@@ -898,6 +896,19 @@ class ExtendDisplayManager:
             "touchEnabled": self._touch_enabled,
             "clients": self._hub.subscriber_count(),
             "lastError": self._last_error,
+        }
+        if include_secret:
+            payload["token"] = self._token
+            payload["tabletUrl"] = self._tablet_url
+        return payload
+
+    def tablet_access_credentials(self) -> dict[str, str]:
+        """仅限主控端经鉴权 POST 请求按需获取当前会话的平板连接链接与令牌。"""
+        if not self._active or not self._token:
+            raise ApiError(ErrorCode.BAD_REQUEST, "当前没有运行中的有线副屏会话")
+        return {
+            "token": self._token,
+            "tabletUrl": self._tablet_url,
         }
 
     # ---------------------------------------------------------------- 参数校验
@@ -942,158 +953,179 @@ class ExtendDisplayManager:
             # 重启/更新参数时不收起虚拟副屏，避免屏幕来回闪烁
             await self._stop_session_locked(collapse_virtual=False)
 
-            monitors = _enumerate_monitors(mock=bool(self.settings.mock))
-            target_monitor: Any | None = None
-            if config.monitor_id == AUTO_VIRTUAL_MONITOR_ID:
-                target_monitor = next((m for m in monitors if getattr(m, "is_virtual", False)), None)
-                if target_monitor is None:
-                    res = await asyncio.to_thread(
-                        _set_virtual_display_active,
-                        True,
-                        mock=bool(self.settings.mock),
-                    )
-                    if res.get("changed"):
-                        self._virtual_display_auto_activated = True
-                    target_monitor = await self._wait_for_virtual_monitor()
+            activated_virtual_now = False
+            reverse_setup_serial: str | None = None
+            reverse_setup_port: int | None = None
+
+            try:
+                monitors = _enumerate_monitors(mock=bool(self.settings.mock))
+                target_monitor: Any | None = None
+                if config.monitor_id == AUTO_VIRTUAL_MONITOR_ID:
+                    target_monitor = next((m for m in monitors if getattr(m, "is_virtual", False)), None)
                     if target_monitor is None:
-                        raise ApiError(
-                            ErrorCode.INTERNAL,
-                            "已尝试展开虚拟扩展副屏，但未能在 3.5 秒内检测到虚拟显示器，请检查虚拟显示驱动状态",
+                        res = await asyncio.to_thread(
+                            _set_virtual_display_active,
+                            True,
+                            mock=bool(self.settings.mock),
                         )
-            else:
-                target_monitor = next((m for m in monitors if m.id == config.monitor_id), None)
+                        if res.get("changed"):
+                            activated_virtual_now = True
+                            self._virtual_display_auto_activated = True
+                        target_monitor = await self._wait_for_virtual_monitor()
+                        if target_monitor is None:
+                            raise ApiError(
+                                ErrorCode.INTERNAL,
+                                "已尝试展开虚拟扩展副屏，但未能在 3.5 秒内检测到虚拟显示器，请检查虚拟显示驱动状态",
+                            )
+                else:
+                    target_monitor = next((m for m in monitors if m.id == config.monitor_id), None)
 
-            if target_monitor is None:
-                raise ApiError(ErrorCode.BAD_REQUEST, f"未找到目标显示器：{config.monitor_id}")
+                if target_monitor is None:
+                    raise ApiError(ErrorCode.BAD_REQUEST, f"未找到目标显示器：{config.monitor_id}")
 
-            out_w, out_h = compute_output_size(target_monitor.width, target_monitor.height, config.max_width)
-            session_id = uuid.uuid4().hex[:12]
-            token = secrets.token_urlsafe(18)
-            tablet_url = f"http://127.0.0.1:{int(server_port)}/tablet?token={token}"
-            serial = config.serial.strip() if config.serial else None
+                out_w, out_h = compute_output_size(target_monitor.width, target_monitor.height, config.max_width)
+                session_id = uuid.uuid4().hex[:12]
+                token = secrets.token_urlsafe(18)
+                tablet_url = f"http://127.0.0.1:{int(server_port)}/tablet?token={token}"
+                serial = config.serial.strip() if config.serial else None
 
-            ffmpeg_path: str | None = None
-            encoder_used = "mock-jpeg"
-            video_codec_used = config.video_codec
-            chroma_used = config.chroma
-            available_encoders: list[str] = []
-            if not self.settings.mock:
-                ffmpeg_path = self._resolve_ffmpeg()
-                if not ffmpeg_path:
-                    raise ApiError(
-                        ErrorCode.STREAM_UNAVAILABLE,
-                        "未检测到 FFmpeg，请安装 FFmpeg 或通过环境变量 UPHONE_FFMPEG 指定路径",
-                    )
-                available_encoders = await probe_encoders(ffmpeg_path)
-                if config.encoder == "auto":
-                    preferred_family = (
-                        PREFERRED_HEVC_ENCODERS if config.video_codec == "hevc" else PREFERRED_H264_ENCODERS
-                    )
-                    matched = [enc for enc in preferred_family if enc in available_encoders]
-                    if matched:
-                        encoder_used = matched[0]
-                    elif config.video_codec == "hevc":
-                        # 若当前 FFmpeg 无任何 HEVC 编码器，自动回退到 H.264
-                        h264_matched = [enc for enc in PREFERRED_H264_ENCODERS if enc in available_encoders]
-                        encoder_used = h264_matched[0] if h264_matched else "libx264"
+                ffmpeg_path: str | None = None
+                encoder_used = "mock-jpeg"
+                video_codec_used = config.video_codec
+                chroma_used = config.chroma
+                available_encoders: list[str] = []
+                if not self.settings.mock:
+                    ffmpeg_path = self._resolve_ffmpeg()
+                    if not ffmpeg_path:
+                        raise ApiError(
+                            ErrorCode.STREAM_UNAVAILABLE,
+                            "未检测到 FFmpeg，请安装 FFmpeg 或通过环境变量 UPHONE_FFMPEG 指定路径",
+                        )
+                    available_encoders = await probe_encoders(ffmpeg_path)
+                    if config.encoder == "auto":
+                        preferred_family = (
+                            PREFERRED_HEVC_ENCODERS if config.video_codec == "hevc" else PREFERRED_H264_ENCODERS
+                        )
+                        matched = [enc for enc in preferred_family if enc in available_encoders]
+                        if matched:
+                            encoder_used = matched[0]
+                        elif config.video_codec == "hevc":
+                            # 若当前 FFmpeg 无任何 HEVC 编码器，自动回退到 H.264
+                            h264_matched = [enc for enc in PREFERRED_H264_ENCODERS if enc in available_encoders]
+                            encoder_used = h264_matched[0] if h264_matched else "libx264"
+                        else:
+                            encoder_used = available_encoders[0] if available_encoders else "libx264"
                     else:
-                        encoder_used = available_encoders[0] if available_encoders else "libx264"
-                else:
-                    encoder_used = config.encoder
-                video_codec_used = encoder_codec(encoder_used)
-                chroma_used = "444" if (config.chroma == "444" and encoder_supports_444(encoder_used)) else "420"
+                        encoder_used = config.encoder
+                    video_codec_used = encoder_codec(encoder_used)
+                    chroma_used = "444" if (config.chroma == "444" and encoder_supports_444(encoder_used)) else "420"
 
-            reverse_active = False
-            reverse_port: int | None = int(server_port)
-            if serial:
+                reverse_active = False
+                reverse_port: int | None = int(server_port)
+                if serial:
+                    if self.settings.mock:
+                        reverse_active = True
+                    else:
+                        await self._setup_adb_reverse(serial, int(server_port))
+                        reverse_active = True
+                        reverse_setup_serial = serial
+                        reverse_setup_port = int(server_port)
+
+                # 写入新会话状态
+                self._hub.reset()
+                self._stop_event = asyncio.Event()
+                self._active = True
+                self._session_id = session_id
+                self._token = token
+                self._tablet_url = tablet_url
+                self._monitor = target_monitor
+                self._serial = serial
+                self._reverse_active = reverse_active
+                self._reverse_port = reverse_port
+                self._target_fps = int(config.fps)
+                self._output_width = out_w
+                self._output_height = out_h
+                self._bit_rate = int(config.bit_rate)
+                self._encoder_requested = config.encoder
+                self._encoder_used = encoder_used
+                self._capture_mode_requested = config.capture_mode
+                self._capture_used = "mock" if self.settings.mock else (
+                    "ddagrab" if config.capture_mode == "auto" else config.capture_mode
+                )
+                self._video_codec_requested = config.video_codec
+                self._video_codec_used = video_codec_used
+                self._chroma_requested = config.chroma
+                self._chroma_used = chroma_used
+                self._sharpen = config.sharpen
+                self._touch_enabled = bool(config.touch_enabled)
+                self._last_error = ""
+                self._codec_string = "hev1.1.6.L120.90" if video_codec_used == "hevc" else "avc1.42001E"
+
+                self._publish_current_config()
+
+                # 顺便把最新参数同步到即插即用预设，确保下次插线沿用相同画质与帧率
+                self._auto_start_fps = int(config.fps)
+                self._auto_start_max_width = int(config.max_width)
+                self._auto_start_bit_rate = int(config.bit_rate)
+                self._auto_start_encoder = config.encoder
+                self._auto_start_capture_mode = config.capture_mode
+                self._auto_start_video_codec = config.video_codec
+                self._auto_start_chroma = config.chroma
+                self._auto_start_sharpen = config.sharpen
+                self._auto_start_touch_enabled = bool(config.touch_enabled)
+                self._save_prefs()
+
                 if self.settings.mock:
-                    reverse_active = True
-                else:
-                    await self._setup_adb_reverse(serial, int(server_port))
-                    reverse_active = True
-
-            # 写入新会话状态
-            self._hub.reset()
-            self._stop_event = asyncio.Event()
-            self._active = True
-            self._session_id = session_id
-            self._token = token
-            self._tablet_url = tablet_url
-            self._monitor = target_monitor
-            self._serial = serial
-            self._reverse_active = reverse_active
-            self._reverse_port = reverse_port
-            self._target_fps = int(config.fps)
-            self._output_width = out_w
-            self._output_height = out_h
-            self._bit_rate = int(config.bit_rate)
-            self._encoder_requested = config.encoder
-            self._encoder_used = encoder_used
-            self._capture_mode_requested = config.capture_mode
-            self._capture_used = "mock" if self.settings.mock else (
-                "ddagrab" if config.capture_mode == "auto" else config.capture_mode
-            )
-            self._video_codec_requested = config.video_codec
-            self._video_codec_used = video_codec_used
-            self._chroma_requested = config.chroma
-            self._chroma_used = chroma_used
-            self._sharpen = config.sharpen
-            self._touch_enabled = bool(config.touch_enabled)
-            self._last_error = ""
-            self._codec_string = "hev1.1.6.L120.90" if video_codec_used == "hevc" else "avc1.42001E"
-
-            self._publish_current_config()
-
-            # 顺便把最新参数同步到即插即用预设，确保下次插线沿用相同画质与帧率
-            self._auto_start_fps = int(config.fps)
-            self._auto_start_max_width = int(config.max_width)
-            self._auto_start_bit_rate = int(config.bit_rate)
-            self._auto_start_encoder = config.encoder
-            self._auto_start_capture_mode = config.capture_mode
-            self._auto_start_video_codec = config.video_codec
-            self._auto_start_chroma = config.chroma
-            self._auto_start_sharpen = config.sharpen
-            self._auto_start_touch_enabled = bool(config.touch_enabled)
-            self._save_prefs()
-
-            if self.settings.mock:
-                self._capture_task = asyncio.create_task(
-                    self._mock_capture_loop(target_monitor, out_w, out_h),
-                    name=f"display-mock-{session_id}",
-                )
-            else:
-                assert ffmpeg_path is not None
-                modes = ["ddagrab", "gdigrab"] if config.capture_mode == "auto" else [config.capture_mode]
-                can_zero_copy = (
-                    (
-                        (encoder_used == "h264_nvenc" and chroma_used == "420")
-                        or encoder_used == "hevc_nvenc"
+                    self._capture_task = asyncio.create_task(
+                        self._mock_capture_loop(target_monitor, out_w, out_h),
+                        name=f"display-mock-{session_id}",
                     )
-                    and out_w == int(target_monitor.width)
-                    and out_h == int(target_monitor.height)
-                )
-                attempts: list[tuple[str, str, bool]] = []
-                for mode in modes:
-                    if mode == "ddagrab" and can_zero_copy:
-                        attempts.append(("ddagrab", encoder_used, True))
-                    attempts.append((mode, encoder_used, False))
-                sw_fallback = "libx265" if video_codec_used == "hevc" else "libx264"
-                if config.encoder == "auto" and encoder_used != sw_fallback and sw_fallback in available_encoders:
-                    attempts.append((modes[-1], sw_fallback, False))
-                self._capture_task = asyncio.create_task(
-                    self._ffmpeg_capture_loop(
-                        ffmpeg_path=ffmpeg_path,
-                        monitor=target_monitor,
-                        fps=int(config.fps),
-                        max_width=int(config.max_width),
-                        bit_rate=int(config.bit_rate),
-                        chroma=chroma_used,
-                        attempts=attempts,
-                    ),
-                    name=f"display-ffmpeg-{session_id}",
-                )
+                else:
+                    assert ffmpeg_path is not None
+                    modes = ["ddagrab", "gdigrab"] if config.capture_mode == "auto" else [config.capture_mode]
+                    can_zero_copy = (
+                        (
+                            (encoder_used == "h264_nvenc" and chroma_used == "420")
+                            or encoder_used == "hevc_nvenc"
+                        )
+                        and out_w == int(target_monitor.width)
+                        and out_h == int(target_monitor.height)
+                    )
+                    attempts: list[tuple[str, str, bool]] = []
+                    for mode in modes:
+                        if mode == "ddagrab" and can_zero_copy:
+                            attempts.append(("ddagrab", encoder_used, True))
+                        attempts.append((mode, encoder_used, False))
+                    sw_fallback = "libx265" if video_codec_used == "hevc" else "libx264"
+                    if config.encoder == "auto" and encoder_used != sw_fallback and sw_fallback in available_encoders:
+                        attempts.append((modes[-1], sw_fallback, False))
+                    self._capture_task = asyncio.create_task(
+                        self._ffmpeg_capture_loop(
+                            ffmpeg_path=ffmpeg_path,
+                            monitor=target_monitor,
+                            fps=int(config.fps),
+                            max_width=int(config.max_width),
+                            bit_rate=int(config.bit_rate),
+                            chroma=chroma_used,
+                            attempts=attempts,
+                        ),
+                        name=f"display-ffmpeg-{session_id}",
+                    )
 
-            return self.status()
+                return self.status(include_secret=True)
+            except BaseException:
+                if reverse_setup_serial and reverse_setup_port is not None and not self.settings.mock:
+                    with contextlib.suppress(Exception):
+                        await self._remove_adb_reverse(reverse_setup_serial, reverse_setup_port)
+                if activated_virtual_now:
+                    with contextlib.suppress(Exception):
+                        await asyncio.to_thread(
+                            _set_virtual_display_active,
+                            False,
+                            mock=bool(self.settings.mock),
+                        )
+                    self._virtual_display_auto_activated = False
+                raise
 
     async def stop_session(self, *, collapse_virtual: bool | None = None) -> dict[str, Any]:
         """停止当前副屏会话，终止 FFmpeg 进程、移除 ADB 隧道，并按需收起虚拟副屏。"""

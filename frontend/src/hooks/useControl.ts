@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { WS_BASE } from '../lib/api'
+import { WS_BASE, wsAuthProtocols } from '../lib/api'
 import { roundCoord } from '../lib/format'
 
 export type ControlStatus = 'idle' | 'connecting' | 'open' | 'closed'
@@ -48,7 +48,10 @@ export function useControl(serial: string | null): ControlApi {
     const connect = () => {
       if (disposed) return
       setStatus('connecting')
-      const socket = new WebSocket(`${WS_BASE}/ws/control/${encodeURIComponent(serial)}`)
+      const socket = new WebSocket(
+        `${WS_BASE}/ws/control/${encodeURIComponent(serial)}`,
+        wsAuthProtocols(),
+      )
       socketRef.current = socket
 
       socket.onopen = () => {

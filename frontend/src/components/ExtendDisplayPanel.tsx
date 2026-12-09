@@ -177,6 +177,11 @@ export function ExtendDisplayPanel({
   onSessionActiveChange,
 }: ExtendDisplayPanelProps) {
   const [overview, setOverview] = useState<DisplayOverview | null>(null)
+  const [sessionSecret, setSessionSecret] = useState<{
+    sessionId: string
+    token: string
+    tabletUrl: string
+  } | null>(null)
   const [loading, setLoading] = useState(true)
   const [busy, setBusy] = useState<string | null>(null)
   const [feedback, setFeedback] = useState<{ ok: boolean; text: string } | null>(null)
@@ -459,6 +464,13 @@ export function ExtendDisplayPanel({
         autoManageVirtual,
       })
       setOverview(prev => (prev ? { ...prev, session: nextSession } : prev))
+      if (nextSession.token && nextSession.tabletUrl) {
+        setSessionSecret({
+          sessionId: nextSession.sessionId,
+          token: nextSession.token,
+          tabletUrl: nextSession.tabletUrl,
+        })
+      }
       if (nextSession.monitor?.id) {
         setSelectedMonitorId(nextSession.monitor.id)
       }
@@ -503,6 +515,7 @@ export function ExtendDisplayPanel({
     try {
       const nextSession = await api.displayStop()
       setOverview(prev => (prev ? { ...prev, session: nextSession } : prev))
+      setSessionSecret(null)
       onSessionActiveChange?.(false)
       setShowPreviewModal(false)
       setFeedback({
@@ -687,6 +700,37 @@ export function ExtendDisplayPanel({
       setTouchEnabled(!next)
       setFeedback({ ok: false, text: errorMessage(err) })
     }
+  }
+
+  const ensureSessionSecret = async (): Promise<{ token: string; tabletUrl: string } | null> => {
+    if (!session?.active) return null
+    if (sessionSecret && sessionSecret.sessionId === session.sessionId && sessionSecret.token) {
+      return { token: sessionSecret.token, tabletUrl: sessionSecret.tabletUrl }
+    }
+    try {
+      const creds = await api.displayTabletToken()
+      setSessionSecret({
+        sessionId: session.sessionId,
+        token: creds.token,
+        tabletUrl: creds.tabletUrl,
+      })
+      return creds
+    } catch (err) {
+      setFeedback({ ok: false, text: errorMessage(err) })
+      return null
+    }
+  }
+
+  const handleCopyTabletUrl = async () => {
+    const creds = await ensureSessionSecret()
+    if (!creds) return
+    await handleCopyText(creds.tabletUrl, '副屏链接')
+  }
+
+  const handleOpenPreviewModal = async () => {
+    const creds = await ensureSessionSecret()
+    if (!creds) return
+    setShowPreviewModal(true)
   }
 
   const handleCopyText = async (text: string, label: string) => {
@@ -1273,20 +1317,20 @@ export function ExtendDisplayPanel({
                 {session?.active && (
                   <div className="space-y-2 border-t hairline-divider pt-3">
                     <p className="break-all rounded-lg bg-black/[0.04] px-2.5 py-1.5 font-mono text-[11px] text-[#6e6e73] dark:bg-black/30 dark:text-[#a1a1a6]">
-                      {session.tabletUrl}
+                      副屏访问令牌已受保护 · 点击下方按需复制链接或本机预览
                     </p>
                     <div className="flex gap-2">
                       <button
                         type="button"
                         className="btn flex-1 py-1.5 text-[12px]"
-                        onClick={() => void handleCopyText(session.tabletUrl, '副屏链接')}
+                        onClick={() => void handleCopyTabletUrl()}
                       >
                         复制链接
                       </button>
                       <button
                         type="button"
                         className="btn flex-1 py-1.5 text-[12px]"
-                        onClick={() => setShowPreviewModal(true)}
+                        onClick={() => void handleOpenPreviewModal()}
                       >
                         本机预览
                       </button>
@@ -1349,7 +1393,7 @@ export function ExtendDisplayPanel({
       </div>
 
       {/* 本机内嵌预览弹窗 */}
-      {showPreviewModal && session?.active && session.tabletUrl && (
+      {showPreviewModal && session?.active && sessionSecret?.sessionId === session.sessionId && sessionSecret.token && (
         <div
           className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4 backdrop-blur-md"
           role="dialog"
@@ -1375,7 +1419,7 @@ export function ExtendDisplayPanel({
               </button>
             </div>
             <iframe
-              src={`/tablet?token=${encodeURIComponent(session.token)}`}
+              src={`/tablet?token=${encodeURIComponent(sessionSecret.token)}`}
               title="平板副屏预览"
               className="min-h-0 flex-1 rounded-xl border border-black/10 bg-black dark:border-white/10"
             />

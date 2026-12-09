@@ -8,6 +8,7 @@ export interface DesktopSaveResult {
 
 export interface DesktopAppBridge {
   isDesktop: boolean
+  getApiToken?: () => string
   savePng?: (defaultName: string, bytes: Uint8Array) => Promise<DesktopSaveResult>
   copyPng?: (bytes: Uint8Array) => Promise<{ copied: boolean }>
   restartBackend?: () => Promise<{ restarting: boolean }>

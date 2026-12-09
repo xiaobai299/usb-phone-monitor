@@ -48,9 +48,9 @@ export function UnlockPanel({ device, onRefresh }: UnlockPanelProps) {
   const [busy, setBusy] = useState<Busy>(null)
   const [feedback, setFeedback] = useState<Feedback | null>(null)
 
-  // 设备重新锁屏时自动展开解锁面板
+  // 切换设备或锁屏态变化时，自动与当前设备锁屏状态保持一致
   useEffect(() => {
-    if (locked) setExpanded(true)
+    setExpanded(locked)
   }, [locked, device.serial])
 
   const isBusy = busy !== null

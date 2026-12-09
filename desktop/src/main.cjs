@@ -25,6 +25,7 @@ let tray = null
 let backendProc = null
 let backendPort = 18765
 let shutdownToken = ''
+let apiToken = ''
 let appUrl = ''
 let isQuitting = false
 let startGeneration = 0
@@ -56,8 +57,14 @@ function rotateLogIfNeeded(logPath) {
   }
 }
 
+function redactLogLine(line) {
+  return String(line ?? '')
+    .replace(/((?:apiToken|token)=)([^&\s"'<>]+)/gi, '$1***')
+    .replace(/(X-(?:Uphone|Shutdown)-Token\s*[:=]\s*)([^\s,;"']+)/gi, '$1***')
+}
+
 function appendLog(line) {
-  const stamped = `[${new Date().toISOString()}] ${line}`
+  const stamped = `[${new Date().toISOString()}] ${redactLogLine(line)}`
   recentBackendLogs.push(stamped)
   if (recentBackendLogs.length > 60) {
     recentBackendLogs.shift()
@@ -210,6 +217,7 @@ async function stopBackend() {
   const token = shutdownToken
   backendProc = null
   shutdownToken = ''
+  apiToken = ''
   if (!proc) return
 
   if (proc.exitCode === null) {
@@ -254,6 +262,7 @@ async function launchBackendAndNavigate() {
 
   backendPort = IS_DEV_UI ? 8765 : await pickFreePort(18765)
   shutdownToken = crypto.randomBytes(24).toString('hex')
+  apiToken = crypto.randomBytes(24).toString('hex')
   const paths = resolveRuntimePaths()
 
   const env = {
@@ -262,6 +271,7 @@ async function launchBackendAndNavigate() {
     UPHONE_HOST: '127.0.0.1',
     UPHONE_PORT: String(backendPort),
     UPHONE_SHUTDOWN_TOKEN: shutdownToken,
+    UPHONE_API_TOKEN: apiToken,
   }
   if (paths.staticDir) env.UPHONE_STATIC_DIR = paths.staticDir
   if (paths.adbPath) env.UPHONE_ADB = paths.adbPath
@@ -521,6 +531,9 @@ function sanitizePngFilename(rawName) {
 ipcMain.handle('splash:get-state', () => splashState)
 ipcMain.handle('splash:retry', async () => {
   await launchBackendAndNavigate()
+})
+ipcMain.on('desktop:get-api-token-sync', event => {
+  event.returnValue = isAppOriginEvent(event) ? apiToken : ''
 })
 ipcMain.handle('desktop:open-logs', async () => {
   await shell.openPath(getLogDir())
