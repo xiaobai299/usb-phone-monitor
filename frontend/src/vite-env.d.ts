@@ -13,6 +13,7 @@ export interface DesktopAppBridge {
   copyPng?: (bytes: Uint8Array) => Promise<{ copied: boolean }>
   restartBackend?: () => Promise<{ restarting: boolean }>
   openLogs?: () => Promise<void>
+  openReleaseUrl?: (url: string) => Promise<{ opened: boolean }>
   setTitleBarTheme?: (theme: 'light' | 'dark') => Promise<void>
 }
 

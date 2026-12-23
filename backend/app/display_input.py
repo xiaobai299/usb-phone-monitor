@@ -55,15 +55,29 @@ KEYEVENTF_UNICODE: Final = 0x0004
 
 #: 允许平板侧边工具条触发的电脑快捷组合键白名单（虚拟键码）
 DESKTOP_SHORTCUTS: Final[dict[str, tuple[int, ...]]] = {
-    "desktop": (0x5B, 0x44),        # Win + D（显示/还原桌面）
-    "task_view": (0x5B, 0x09),      # Win + Tab（任务视图）
-    "screenshot": (0x5B, 0x10, 0x53),  # Win + Shift + S（系统区域截图）
-    "copy": (0x11, 0x43),           # Ctrl + C
-    "paste": (0x11, 0x56),          # Ctrl + V
-    "undo": (0x11, 0x5A),           # Ctrl + Z
-    "esc": (0x1B,),                 # Esc
-    "enter": (0x0D,),               # Enter
-    "backspace": (0x08,),           # Backspace
+    "desktop": (0x5B, 0x44),            # Win + D（显示/还原桌面）
+    "task_view": (0x5B, 0x09),          # Win + Tab（任务视图）
+    "screenshot": (0x5B, 0x10, 0x53),   # Win + Shift + S（系统区域截图）
+    "copy": (0x11, 0x43),               # Ctrl + C（复制）
+    "paste": (0x11, 0x56),              # Ctrl + V（粘贴）
+    "undo": (0x11, 0x5A),               # Ctrl + Z（撤销）
+    "redo": (0x11, 0x59),               # Ctrl + Y（重做）
+    "select_all": (0x11, 0x41),         # Ctrl + A（全选）
+    "save": (0x11, 0x53),               # Ctrl + S（保存）
+    "find": (0x11, 0x46),               # Ctrl + F（查找）
+    "alt_tab": (0x12, 0x09),            # Alt + Tab（切换应用）
+    "close_tab": (0x11, 0x57),          # Ctrl + W（关闭标签）
+    "reopen_tab": (0x11, 0x10, 0x54),   # Ctrl + Shift + T（恢复标签）
+    "refresh": (0x74,),                 # F5（刷新）
+    "fullscreen": (0x7A,),              # F11（窗口全屏）
+    "media_play": (0xB3,),              # 媒体播放/暂停
+    "vol_mute": (0xAD,),                # 静音切换
+    "vol_up": (0xAF,),                  # 音量 +
+    "vol_down": (0xAE,),                # 音量 −
+    "lock_pc": (0x5B, 0x4C),            # Win + L（锁定电脑）
+    "esc": (0x1B,),                     # Esc
+    "enter": (0x0D,),                   # Enter
+    "backspace": (0x08,),               # Backspace
 }
 MAX_TEXT_LENGTH: Final = 512
 

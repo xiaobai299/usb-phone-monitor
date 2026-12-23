@@ -232,7 +232,7 @@ class Settings:
     static_dir: Path | None = None
     shutdown_token: str = ""
     api_token: str = ""
-    app_version: str = "1.5.1"
+    app_version: str = "1.5.2"
 
     def __post_init__(self) -> None:
         self.cors_origins = validate_cors_origins(self.cors_origins)

@@ -291,6 +291,9 @@ async def ws_display_input(websocket: WebSocket, token: str | None = Query(None)
             if msg_type == "ping":
                 await websocket.send_json({"type": "pong", "ts": message.get("ts")})
                 continue
+            if msg_type == "get_telemetry":
+                await websocket.send_json({"type": "telemetry", **ctx.display.telemetry_snapshot()})
+                continue
             if msg_type == "set_touch":
                 updated = ctx.display.set_touch_enabled(bool(message.get("enabled", True)))
                 cur_mon = updated.get("monitor") or {}

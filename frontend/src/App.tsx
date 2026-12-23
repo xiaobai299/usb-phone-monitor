@@ -45,17 +45,38 @@ function EmptyState({ backendOnline, onRefresh }: { backendOnline: boolean; onRe
   )
 }
 
+const ACTIVE_TAB_STORAGE_KEY = 'uphone.activeTab.v1'
+
+function readInitialWorkspaceTab(): WorkspaceTab {
+  if (typeof window === 'undefined') return 'monitor'
+  const queryMode = new URLSearchParams(window.location.search).get('mode')
+  if (queryMode === 'display') return 'display'
+  if (queryMode === 'monitor') return 'monitor'
+  try {
+    const stored = window.localStorage.getItem(ACTIVE_TAB_STORAGE_KEY)
+    if (stored === 'display' || stored === 'monitor') return stored
+  } catch {
+    // 忽略存储受限环境
+  }
+  return 'monitor'
+}
+
 export default function App() {
   const { preference: themePreference, cyclePreference } = useTheme()
   const { devices, health, backendOnline, monitorStatus, alerts, refresh, dismissAlert } = useMonitor()
   const [selectedSerial, setSelectedSerial] = useState<string | null>(null)
   const [diagnosticsSerial, setDiagnosticsSerial] = useState<string | null>(null)
-  const [activeTab, setActiveTab] = useState<WorkspaceTab>(() =>
-    typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('mode') === 'display'
-      ? 'display'
-      : 'monitor',
-  )
+  const [activeTab, setActiveTabState] = useState<WorkspaceTab>(() => readInitialWorkspaceTab())
   const [displayActive, setDisplayActive] = useState(false)
+
+  const setActiveTab = (next: WorkspaceTab) => {
+    setActiveTabState(next)
+    try {
+      window.localStorage.setItem(ACTIVE_TAB_STORAGE_KEY, next)
+    } catch {
+      // 忽略存储受限环境
+    }
+  }
 
   // 切到「有线副屏」页后，立即暂停后台已无观看端的手机 scrcpy 推流
   useEffect(() => {
@@ -172,7 +193,11 @@ export default function App() {
 
                 <div className="grid items-start gap-5 xl:grid-cols-[minmax(0,1fr)_356px]">
                   <div className="min-w-0 space-y-4">
-                    <StreamPlayer device={selectedDevice} control={control} />
+                    <StreamPlayer
+                      key={selectedDevice.serial}
+                      device={selectedDevice}
+                      control={control}
+                    />
                   </div>
                   <div className="space-y-4">
                     <ControlDock

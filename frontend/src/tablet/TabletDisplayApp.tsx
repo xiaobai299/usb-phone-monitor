@@ -38,14 +38,78 @@ function getNativeBridge(): UphoneNativeBridgeLike | null {
   return bridge && typeof bridge === 'object' ? bridge : null
 }
 
-const SHORTCUT_ITEMS: ReadonlyArray<{ name: DesktopShortcutName; label: string; hint: string }> = [
+interface ShortcutCatalogItem {
+  name: DesktopShortcutName
+  label: string
+  hint: string
+}
+
+const SHORTCUT_CATALOG: ReadonlyArray<ShortcutCatalogItem> = [
   { name: 'desktop', label: '显示桌面', hint: 'Win+D' },
   { name: 'task_view', label: '切换窗口', hint: 'Win+Tab' },
   { name: 'screenshot', label: '区域截图', hint: 'Win+Shift+S' },
   { name: 'copy', label: '复制', hint: 'Ctrl+C' },
   { name: 'paste', label: '粘贴', hint: 'Ctrl+V' },
   { name: 'undo', label: '撤销', hint: 'Ctrl+Z' },
+  { name: 'redo', label: '重做', hint: 'Ctrl+Y' },
+  { name: 'alt_tab', label: '切应用', hint: 'Alt+Tab' },
+  { name: 'select_all', label: '全选', hint: 'Ctrl+A' },
+  { name: 'save', label: '保存', hint: 'Ctrl+S' },
+  { name: 'find', label: '查找', hint: 'Ctrl+F' },
+  { name: 'close_tab', label: '关标签', hint: 'Ctrl+W' },
+  { name: 'reopen_tab', label: '恢复标签', hint: 'Ctrl+Shift+T' },
+  { name: 'refresh', label: '刷新', hint: 'F5' },
+  { name: 'fullscreen', label: '窗口全屏', hint: 'F11' },
+  { name: 'media_play', label: '播放暂停', hint: 'Media' },
+  { name: 'vol_mute', label: '静音', hint: 'Mute' },
+  { name: 'vol_up', label: '音量 +', hint: 'Vol+' },
+  { name: 'vol_down', label: '音量 −', hint: 'Vol−' },
+  { name: 'lock_pc', label: '锁屏', hint: 'Win+L' },
 ]
+
+const SHORTCUT_MAP: ReadonlyMap<DesktopShortcutName, ShortcutCatalogItem> = new Map(
+  SHORTCUT_CATALOG.map(item => [item.name, item]),
+)
+
+const DEFAULT_SHORTCUT_SLOTS: readonly DesktopShortcutName[] = [
+  'desktop',
+  'task_view',
+  'screenshot',
+  'copy',
+  'paste',
+  'undo',
+]
+
+const SHORTCUT_STORAGE_KEY = 'uphone.tablet.shortcuts.v1'
+
+function loadCustomShortcutSlots(): DesktopShortcutName[] {
+  if (typeof window === 'undefined') return [...DEFAULT_SHORTCUT_SLOTS]
+  try {
+    const raw = window.localStorage.getItem(SHORTCUT_STORAGE_KEY)
+    if (!raw) return [...DEFAULT_SHORTCUT_SLOTS]
+    const parsed = JSON.parse(raw)
+    if (!Array.isArray(parsed)) return [...DEFAULT_SHORTCUT_SLOTS]
+    const valid = parsed
+      .filter((item): item is DesktopShortcutName => typeof item === 'string' && SHORTCUT_MAP.has(item as DesktopShortcutName))
+      .slice(0, 6)
+    while (valid.length < 6) {
+      const fallback = DEFAULT_SHORTCUT_SLOTS[valid.length]
+      valid.push(fallback)
+    }
+    return valid
+  } catch {
+    return [...DEFAULT_SHORTCUT_SLOTS]
+  }
+}
+
+function saveCustomShortcutSlots(slots: readonly DesktopShortcutName[]): void {
+  if (typeof window === 'undefined') return
+  try {
+    window.localStorage.setItem(SHORTCUT_STORAGE_KEY, JSON.stringify(slots.slice(0, 6)))
+  } catch {
+    // 忽略存储限制
+  }
+}
 
 interface WakeLockSentinelLike {
   readonly released: boolean
@@ -240,12 +304,17 @@ function statusMeta(status: DisplayStreamStatus): {
 /** Android 平板浏览器全屏副屏接收页（/tablet） */
 export function TabletDisplayApp() {
   const [token, setToken] = useState<string>(() => readTokenFromUrl())
-  const [tokenInput, setTokenInput] = useState<string>(() => readTokenFromUrl())
+  const [tokenInput, setTokenInput] = useState<string>(token)
   const [showTokenModal, setShowTokenModal] = useState(false)
 
   const [fitMode, setFitMode] = useState<FitMode>('contain')
   const [touchMode, setTouchMode] = useState<TouchMode>('control')
   const [toolbarOpen, setToolbarOpen] = useState(false)
+  const [shortcutSlots, setShortcutSlots] = useState<DesktopShortcutName[]>(() =>
+    loadCustomShortcutSlots(),
+  )
+  const [editingShortcuts, setEditingShortcuts] = useState(false)
+  const [editingSlotIdx, setEditingSlotIdx] = useState(0)
   const [showMiniHud, setShowMiniHud] = useState(false)
   const [showKeyboardBar, setShowKeyboardBar] = useState(false)
   const [keyboardText, setKeyboardText] = useState('')
@@ -294,10 +363,15 @@ export function TabletDisplayApp() {
     }, 480)
   }, [])
 
+  const editingShortcutsRef = useRef(editingShortcuts)
+  editingShortcutsRef.current = editingShortcuts
+
   const scheduleToolbarAutoHide = useCallback(() => {
     if (toolbarHideTimerRef.current !== undefined) {
       window.clearTimeout(toolbarHideTimerRef.current)
+      toolbarHideTimerRef.current = undefined
     }
+    if (editingShortcutsRef.current) return
     toolbarHideTimerRef.current = window.setTimeout(() => {
       toolbarHideTimerRef.current = undefined
       setToolbarOpen(false)
@@ -315,8 +389,30 @@ export function TabletDisplayApp() {
       toolbarHideTimerRef.current = undefined
     }
     setToolbarOpen(false)
+    setEditingShortcuts(false)
     setConfirmDisconnect(false)
   }, [])
+
+  const handleReplaceShortcutSlot = useCallback(
+    (nextName: DesktopShortcutName) => {
+      setShortcutSlots(prev => {
+        const next = [...prev]
+        next[editingSlotIdx] = nextName
+        saveCustomShortcutSlots(next)
+        return next
+      })
+      const label = SHORTCUT_MAP.get(nextName)?.label ?? nextName
+      showToast(`已将第 ${editingSlotIdx + 1} 格设为「${label}」`)
+    },
+    [editingSlotIdx, showToast],
+  )
+
+  const handleResetShortcuts = useCallback(() => {
+    const defaults = [...DEFAULT_SHORTCUT_SLOTS]
+    setShortcutSlots(defaults)
+    saveCustomShortcutSlots(defaults)
+    showToast('已恢复默认 6 个快捷指令')
+  }, [showToast])
 
   const clearLongPressTimer = useCallback(() => {
     const g = gestureRef.current
@@ -1049,6 +1145,23 @@ export function TabletDisplayApp() {
               <p className="mt-0.5 font-mono text-[11px] tabular-nums text-[#a1a1a6]">
                 {stream.fps} FPS · {resolutionLabel} · {latencyLabel}
               </p>
+              {stream.hostTelemetry && (
+                <div className="mt-1.5 flex flex-wrap items-center gap-1.5 font-mono text-[10px] tabular-nums text-white/75">
+                  {stream.hostTelemetry.cpuPercent !== null && (
+                    <span className="rounded-md bg-white/[0.07] px-1.5 py-0.5">
+                      CPU {Math.round(stream.hostTelemetry.cpuPercent)}%
+                    </span>
+                  )}
+                  {stream.hostTelemetry.memPercent !== null && (
+                    <span className="rounded-md bg-white/[0.07] px-1.5 py-0.5">
+                      内存 {Math.round(stream.hostTelemetry.memPercent)}%
+                    </span>
+                  )}
+                  <span className="rounded-md bg-white/[0.07] px-1.5 py-0.5 text-[#66b2ff]">
+                    {stream.hostTelemetry.bitrateMbps.toFixed(1)} Mbps
+                  </span>
+                </div>
+              )}
             </div>
             <button
               type="button"
@@ -1142,22 +1255,105 @@ export function TabletDisplayApp() {
             </div>
           </div>
 
-          {/* 电脑常用快捷键 */}
+          {/* 电脑常用快捷键（支持 6 槽位自定义） */}
           <div className="space-y-1.5">
-            <span className="block text-[11px] text-[#a1a1a6]">电脑快捷指令</span>
-            <div className="grid grid-cols-3 gap-1.5">
-              {SHORTCUT_ITEMS.map(item => (
+            <div className="flex items-center justify-between text-[11px]">
+              <span className="text-[#a1a1a6]">电脑快捷指令</span>
+              <div className="flex items-center gap-2">
+                {editingShortcuts && (
+                  <button
+                    type="button"
+                    onClick={handleResetShortcuts}
+                    className="text-[10px] text-[#a1a1a6] hover:text-white"
+                  >
+                    恢复默认
+                  </button>
+                )}
                 <button
-                  key={item.name}
                   type="button"
-                  onClick={() => handleTriggerShortcut(item.name, item.label)}
-                  className="flex flex-col items-center rounded-xl bg-white/[0.07] px-1.5 py-1.5 text-center transition-colors hover:bg-white/[0.14] active:scale-95"
+                  onClick={() => {
+                    setEditingShortcuts(prev => {
+                      const next = !prev
+                      editingShortcutsRef.current = next
+                      if (next && toolbarHideTimerRef.current !== undefined) {
+                        window.clearTimeout(toolbarHideTimerRef.current)
+                        toolbarHideTimerRef.current = undefined
+                      } else if (!next) {
+                        scheduleToolbarAutoHide()
+                      }
+                      return next
+                    })
+                  }}
+                  className="text-[11px] font-medium text-[#66b2ff] hover:text-white"
                 >
-                  <span className="text-[11px] font-medium text-white">{item.label}</span>
-                  <span className="font-mono text-[9px] text-[#8e8e93]">{item.hint}</span>
+                  {editingShortcuts ? '完成' : '自定义'}
                 </button>
-              ))}
+              </div>
             </div>
+
+            <div className="grid grid-cols-3 gap-1.5">
+              {shortcutSlots.map((slotName, idx) => {
+                const item = SHORTCUT_MAP.get(slotName) ?? SHORTCUT_CATALOG[idx]
+                const isEditingTarget = editingShortcuts && editingSlotIdx === idx
+                return (
+                  <button
+                    key={`${idx}-${item.name}`}
+                    type="button"
+                    onClick={() => {
+                      if (editingShortcuts) {
+                        setEditingSlotIdx(idx)
+                      } else {
+                        handleTriggerShortcut(item.name, item.label)
+                      }
+                    }}
+                    className={`flex flex-col items-center rounded-xl px-1.5 py-1.5 text-center transition-colors active:scale-95 ${
+                      isEditingTarget
+                        ? 'bg-[#0a84ff] text-white ring-1 ring-[#66b2ff]'
+                        : 'bg-white/[0.07] hover:bg-white/[0.14]'
+                    }`}
+                  >
+                    <span className="text-[11px] font-medium text-white">{item.label}</span>
+                    <span
+                      className={`font-mono text-[9px] ${
+                        isEditingTarget ? 'text-white/85' : 'text-[#8e8e93]'
+                      }`}
+                    >
+                      {item.hint}
+                    </span>
+                  </button>
+                )
+              })}
+            </div>
+
+            {editingShortcuts && (
+              <div className="space-y-1.5 rounded-xl border border-white/10 bg-black/30 p-2">
+                <p className="text-[10px] text-[#a1a1a6]">
+                  点击上方槽位（当前第 {editingSlotIdx + 1} 格），再从下方选择指令替换：
+                </p>
+                <div className="grid max-h-36 grid-cols-2 gap-1 overflow-y-auto pr-0.5">
+                  {SHORTCUT_CATALOG.map(candidate => {
+                    const active = shortcutSlots[editingSlotIdx] === candidate.name
+                    return (
+                      <button
+                        key={candidate.name}
+                        type="button"
+                        onClick={() => handleReplaceShortcutSlot(candidate.name)}
+                        className={`flex items-center justify-between gap-1 rounded-lg px-2 py-1 text-left text-[10px] transition-colors ${
+                          active
+                            ? 'bg-[#0a84ff]/30 text-white ring-1 ring-[#0a84ff]'
+                            : 'bg-white/[0.06] text-white/85 hover:bg-white/[0.14]'
+                        }`}
+                      >
+                        <span className="truncate font-medium">{candidate.label}</span>
+                        <span className="shrink-0 font-mono text-[9px] text-white/55">
+                          {candidate.hint}
+                        </span>
+                      </button>
+                    )
+                  })}
+                </div>
+              </div>
+            )}
           </div>
 
           {/* 平板屏幕亮度调节 */}

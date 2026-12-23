@@ -31,7 +31,9 @@ const STATUS_DOT: Record<StreamStatus, string> = {
 }
 
 export function StreamPlayer({ device, control }: StreamPlayerProps) {
-  const [streamEnabled, setStreamEnabled] = useState(true)
+  // 默认待机不自动拉流：选完目标设备后由用户主动点击「开始投屏」，避免误推流平板或空闲手机
+  const [streamEnabled, setStreamEnabled] = useState(false)
+  const [hasStoppedManually, setHasStoppedManually] = useState(false)
   const [maxFps, setMaxFps] = useState(120)
   const [maxSize, setMaxSize] = useState(1600)
   const [bitRate, setBitRate] = useState(8000000)
@@ -42,9 +44,21 @@ export function StreamPlayer({ device, control }: StreamPlayerProps) {
 
   const containerRef = useRef<HTMLDivElement>(null)
   const activePointers = useRef<Set<number>>(new Set())
+  const streamEnabledRef = useRef<boolean>(streamEnabled)
+  streamEnabledRef.current = streamEnabled
   const { sendTouch, sendScroll, sendKey, sendText } = control
 
-  // 暂停监控时清空画布残影，并立即强制回收当前设备的 scrcpy 推流进程（消除宽限竞态）
+  // 卸载（切换设备或切走标签）时若正在投屏，立即通知后端强制回收该设备推流
+  useEffect(() => {
+    const targetSerial = device.serial
+    return () => {
+      if (streamEnabledRef.current) {
+        void api.pauseStreams(true, targetSerial).catch(() => undefined)
+      }
+    }
+  }, [device.serial])
+
+  // 暂停监控时清空画布残影；仅在用户主动停止监控时通知后端强制回收当前设备的 scrcpy 推流
   useEffect(() => {
     if (streamEnabled) return
     activePointers.current.clear()
@@ -53,8 +67,18 @@ export function StreamPlayer({ device, control }: StreamPlayerProps) {
       const ctx = canvas.getContext('2d')
       ctx?.clearRect(0, 0, canvas.width, canvas.height)
     }
-    void api.pauseStreams(true, device.serial).catch(() => undefined)
   }, [streamEnabled, device.serial, canvasRef])
+
+  const handleToggleStream = () => {
+    if (streamEnabled) {
+      setStreamEnabled(false)
+      setHasStoppedManually(true)
+      void api.pauseStreams(true, device.serial).catch(() => undefined)
+    } else {
+      setHasStoppedManually(false)
+      setStreamEnabled(true)
+    }
+  }
 
   useEffect(() => {
     const canvas = canvasRef.current
@@ -149,7 +173,9 @@ export function StreamPlayer({ device, control }: StreamPlayerProps) {
           <span className="font-mono text-[12px] tabular-nums text-[#6e6e73] dark:text-[#a1a1a6]">
             {streamEnabled
               ? `${fps} FPS${resolution ? ` · ${resolution.width}×${resolution.height}` : ''}`
-              : '已暂停监控'}
+              : hasStoppedManually
+                ? '已停止监控'
+                : '待机 · 未投屏'}
           </span>
         </div>
 
@@ -194,10 +220,10 @@ export function StreamPlayer({ device, control }: StreamPlayerProps) {
                 ? 'inline-flex items-center gap-1 rounded-lg border border-rose-500/25 bg-rose-500/[0.08] px-2.5 py-1 text-[12px] font-medium text-rose-600 transition-colors hover:bg-rose-500/[0.15] dark:border-rose-400/30 dark:bg-rose-500/15 dark:text-rose-300 dark:hover:bg-rose-500/25'
                 : 'inline-flex items-center gap-1 rounded-lg bg-[#0071e3] px-2.5 py-1 text-[12px] font-medium text-white transition-colors hover:bg-[#0077ed] dark:bg-[#0a84ff] dark:hover:bg-[#3196ff]'
             }
-            title={streamEnabled ? '停止实时画面监控并释放推流' : '开启实时画面监控'}
-            onClick={() => setStreamEnabled(prev => !prev)}
+            title={streamEnabled ? '停止实时画面监控并释放推流' : '开始当前设备的实时画面投屏'}
+            onClick={handleToggleStream}
           >
-            {streamEnabled ? '停止监控' : '开启监控'}
+            {streamEnabled ? '停止监控' : '开始投屏'}
           </button>
 
           {streamEnabled && (
@@ -245,25 +271,34 @@ export function StreamPlayer({ device, control }: StreamPlayerProps) {
         />
 
         {!streamEnabled ? (
-          <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 bg-black/55 px-6 text-center backdrop-blur-[2px]">
-            <div className="flex h-12 w-12 items-center justify-center rounded-2xl border border-white/10 bg-white/[0.08] text-white/80">
+          <div className="absolute inset-0 flex flex-col items-center justify-center gap-3.5 bg-black/55 px-6 text-center backdrop-blur-[2px]">
+            <div className="flex h-12 w-12 items-center justify-center rounded-2xl border border-white/10 bg-white/[0.08] text-white/85">
               <svg viewBox="0 0 24 24" fill="none" className="h-6 w-6" stroke="currentColor" strokeWidth="1.7">
-                <rect x="7" y="3" width="10" height="18" rx="2.2" />
-                <path strokeLinecap="round" d="M4 4l16 16" />
+                <rect x="7" y="2.5" width="10" height="19" rx="2.2" />
+                <path strokeLinecap="round" d="M10.5 5.5h3" />
+                <circle cx="12" cy="18.2" r="0.9" fill="currentColor" />
               </svg>
             </div>
-            <div>
-              <p className="text-[14px] font-medium text-white">手机画面监控已暂停</p>
-              <p className="mt-1 text-[12px] text-white/60">
-                已停止 USB 视频推流，右侧快捷控制与锁屏解锁仍可正常使用
+            <div className="max-w-sm">
+              <p className="text-[15px] font-semibold text-white">
+                {device.brand ? `${device.brand} ` : ''}
+                {device.model || device.serial}
+              </p>
+              <p className="mt-1 font-mono text-[11px] text-white/60">
+                {device.serial} · 电量 {device.battery.level}% · {device.screen.isLocked ? '已锁定' : '已解锁'}
+              </p>
+              <p className="mt-2 text-[12px] leading-relaxed text-white/65">
+                {hasStoppedManually
+                  ? '已停止 USB 视频推流，右侧快捷控制与锁屏解锁仍可正常使用'
+                  : '已选中目标设备，点击下方按钮开始实时投屏（不自动占用手机/平板推流）'}
               </p>
             </div>
             <button
               type="button"
-              className="btn-primary mt-1"
-              onClick={() => setStreamEnabled(true)}
+              className="btn-primary mt-0.5 px-5 py-2"
+              onClick={handleToggleStream}
             >
-              开启实时监控
+              开始实时投屏
             </button>
           </div>
         ) : (
@@ -290,11 +325,13 @@ export function StreamPlayer({ device, control }: StreamPlayerProps) {
         <span>
           {streamEnabled
             ? '鼠标单击/拖拽操控 · 滚轮滑动 · 聚焦画面直接键盘输入'
-            : '画面推流已关闭，点击上方或画面中央「开启监控」可随时恢复'}
+            : '当前处于待机状态，点击「开始投屏」即可建立 USB 实时画面'}
         </span>
         <span className="font-mono text-[11px]">
           {!streamEnabled
-            ? '已暂停'
+            ? hasStoppedManually
+              ? '已停止'
+              : '待机'
             : renderMode === 'h264'
               ? 'H.264 硬解'
               : renderMode === 'jpeg'

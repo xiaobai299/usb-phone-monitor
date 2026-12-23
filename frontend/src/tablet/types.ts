@@ -90,6 +90,20 @@ export type DesktopShortcutName =
   | 'copy'
   | 'paste'
   | 'undo'
+  | 'redo'
+  | 'select_all'
+  | 'save'
+  | 'find'
+  | 'alt_tab'
+  | 'close_tab'
+  | 'reopen_tab'
+  | 'refresh'
+  | 'fullscreen'
+  | 'media_play'
+  | 'vol_mute'
+  | 'vol_up'
+  | 'vol_down'
+  | 'lock_pc'
   | 'esc'
   | 'enter'
   | 'backspace'
@@ -118,6 +132,11 @@ export interface DisplaySetSharpenMessage {
   sharpen: SharpenMode
 }
 
+/** 客户端 -> 服务端：请求宿主机轻量遥测（CPU/内存/实时码率） */
+export interface DisplayGetTelemetryMessage {
+  type: 'get_telemetry'
+}
+
 /** 客户端 -> 服务端：从平板一键停止副屏会话并收起电脑虚拟副屏 */
 export interface DisplayDisconnectSessionMessage {
   type: 'disconnect_session'
@@ -128,11 +147,30 @@ export type DisplayInputClientMessage =
   | DisplayPointerMessage
   | DisplayWheelMessage
   | DisplayPingMessage
+  | DisplayGetTelemetryMessage
   | DisplayShortcutMessage
   | DisplayTextMessage
   | DisplaySetTouchMessage
   | DisplaySetSharpenMessage
   | DisplayDisconnectSessionMessage
+
+/** 宿主机实时状态遥测 */
+export interface HostTelemetry {
+  cpuPercent: number | null
+  memPercent: number | null
+  memUsedGb: number | null
+  memTotalGb: number | null
+  fps: number
+  bitrateMbps: number
+  encoder?: string
+  videoCodec?: string
+  chroma?: string
+}
+
+/** 服务端 -> 客户端：宿主机实时遥测快照 */
+export interface DisplayTelemetryMessage extends HostTelemetry {
+  type: 'telemetry'
+}
 
 /** 服务端 -> 客户端：心跳回执 */
 export interface DisplayPongMessage {
@@ -171,6 +209,7 @@ export type DisplayInputServerMessage =
   | DisplayPongMessage
   | DisplayAckMessage
   | DisplayStatusMessage
+  | DisplayTelemetryMessage
   | DisplayErrorMessage
   | DisplaySessionStoppingMessage
 
@@ -190,6 +229,7 @@ export interface DisplayStreamApi {
   monitorId: string | null
   renderMode: DisplayRenderMode
   rttMs: number | null
+  hostTelemetry: HostTelemetry | null
   touchEnabled: boolean
   error: string | null
   reconnect: () => void

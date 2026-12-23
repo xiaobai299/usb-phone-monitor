@@ -118,10 +118,19 @@ def redact_secrets(text: str) -> str:
 
 
 class SecretRedactingFilter(logging.Filter):
-    """全局日志脱敏过滤器，确保 token/密码不写入 stdout 或 desktop.log。"""
+    """全局日志脱敏过滤器，确保 token/密码不写入 stdout 或 desktop.log。
+
+    保留 ``record.args`` 结构（例如 Uvicorn ``AccessFormatter`` 所需的 5 元组），
+    避免清空 ``args`` 触发 ``ValueError: not enough values to unpack``。
+    """
 
     def filter(self, record: logging.LogRecord) -> bool:
         try:
+            if record.name == "uvicorn.access" and isinstance(record.args, tuple) and record.args:
+                record.args = tuple(
+                    redact_secrets(arg) if isinstance(arg, str) else arg for arg in record.args
+                )
+                return True
             rendered = record.getMessage()
             redacted = redact_secrets(rendered)
             if redacted != rendered:

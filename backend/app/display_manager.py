@@ -59,6 +59,7 @@ from .scrcpy_protocol import (
     encode_frame,
     hevc_codec_string,
 )
+from .system_info import HostTelemetrySampler
 
 logger = logging.getLogger(__name__)
 
@@ -148,6 +149,7 @@ class DisplayHub:
         self._keyframe_frame: bytes | None = None
         self._sps_pps_nals: bytes | None = None
         self._frame_times: deque[float] = deque(maxlen=512)
+        self._byte_events: deque[tuple[float, int]] = deque(maxlen=512)
 
     def subscriber_count(self) -> int:
         return len(self._subscribers)
@@ -160,6 +162,13 @@ class DisplayHub:
         while self._frame_times and now - self._frame_times[0] > 1.0:
             self._frame_times.popleft()
         return float(len(self._frame_times))
+
+    def bitrate_mbps(self) -> float:
+        now = time.monotonic()
+        while self._byte_events and now - self._byte_events[0][0] > 1.0:
+            self._byte_events.popleft()
+        total_bytes = sum(size for _, size in self._byte_events)
+        return round((total_bytes * 8.0) / 1_000_000.0, 2)
 
     def subscribe(self) -> asyncio.Queue[bytes | None]:
         queue: asyncio.Queue[bytes | None] = asyncio.Queue(maxsize=self.max_queue)
@@ -193,11 +202,15 @@ class DisplayHub:
             with contextlib.suppress(asyncio.QueueFull):
                 queue.put_nowait(data)
 
-    def _tick(self) -> None:
+    def _tick(self, frame_bytes: int = 0) -> None:
         now = time.monotonic()
         self._frame_times.append(now)
         while self._frame_times and now - self._frame_times[0] > 1.0:
             self._frame_times.popleft()
+        if frame_bytes > 0:
+            self._byte_events.append((now, frame_bytes))
+            while self._byte_events and now - self._byte_events[0][0] > 1.0:
+                self._byte_events.popleft()
 
     def publish_config(self, config_payload: dict[str, Any], *, pts_us: int = 0) -> bytes:
         raw = json.dumps(config_payload, separators=(",", ":")).encode("utf-8")
@@ -238,13 +251,13 @@ class DisplayHub:
         elif codec_config and self._keyframe_frame is None:
             self._keyframe_frame = frame
         self._broadcast(frame)
-        self._tick()
+        self._tick(len(frame))
         return frame
 
     def publish_jpeg(self, jpeg_bytes: bytes, *, pts_us: int) -> bytes:
         frame = encode_frame(MSG_JPEG, FLAG_KEYFRAME, pts_us, jpeg_bytes)
         self._broadcast(frame)
-        self._tick()
+        self._tick(len(frame))
         return frame
 
     def reset(self) -> None:
@@ -252,6 +265,7 @@ class DisplayHub:
         self._keyframe_frame = None
         self._sps_pps_nals = None
         self._frame_times.clear()
+        self._byte_events.clear()
 
 
 # ------------------------------------------------------------------ 延迟安全导入
@@ -403,6 +417,7 @@ class ExtendDisplayManager:
         self._ffmpeg_explicit = ffmpeg_path
         self._ffmpeg_path: str | None = find_ffmpeg(ffmpeg_path)
         self._hub = DisplayHub()
+        self._telemetry = HostTelemetrySampler()
         self._lock = asyncio.Lock()
 
         if injector is not None:
@@ -909,6 +924,18 @@ class ExtendDisplayManager:
         return {
             "token": self._token,
             "tabletUrl": self._tablet_url,
+        }
+
+    def telemetry_snapshot(self) -> dict[str, Any]:
+        """采集宿主机轻量 CPU / 内存占用与当前副屏实时码率（供平板状态条展示）。"""
+        host = self._telemetry.sample()
+        return {
+            **host,
+            "fps": round(self._hub.fps(), 1) if self._active else 0.0,
+            "bitrateMbps": self._hub.bitrate_mbps() if self._active else 0.0,
+            "encoder": self._encoder_used,
+            "videoCodec": self._video_codec_used,
+            "chroma": self._chroma_used,
         }
 
     # ---------------------------------------------------------------- 参数校验

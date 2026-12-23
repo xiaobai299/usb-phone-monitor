@@ -39,6 +39,7 @@ import type {
   DisplayResolution,
   DisplayStreamApi,
   DisplayStreamStatus,
+  HostTelemetry,
   PointerAction,
   PointerButton,
   SharpenMode,
@@ -103,6 +104,7 @@ export function useDisplayStream(token: string | null): DisplayStreamApi {
   const [monitorId, setMonitorId] = useState<string | null>(null)
   const [renderMode, setRenderMode] = useState<DisplayRenderMode>('none')
   const [rttMs, setRttMs] = useState<number | null>(null)
+  const [hostTelemetry, setHostTelemetry] = useState<HostTelemetry | null>(null)
   const [touchEnabled, setTouchEnabled] = useState(true)
   const [error, setError] = useState<string | null>(null)
   const [reconnectToken, setReconnectToken] = useState(0)
@@ -941,8 +943,10 @@ export function useDisplayStream(token: string | null): DisplayStreamApi {
     const sendPing = (ws: WebSocket) => {
       if (ws.readyState !== WebSocket.OPEN) return
       const payload: DisplayInputClientMessage = { type: 'ping', ts: Date.now() }
+      const telemetryReq: DisplayInputClientMessage = { type: 'get_telemetry' }
       try {
         ws.send(JSON.stringify(payload))
+        ws.send(JSON.stringify(telemetryReq))
       } catch {
         // 忽略瞬时发送失败
       }
@@ -959,6 +963,21 @@ export function useDisplayStream(token: string | null): DisplayStreamApi {
       if (msg.type === 'pong' && typeof msg.ts === 'number') {
         const latency = Math.max(0, Math.round(Date.now() - msg.ts))
         setRttMs(latency)
+        return
+      }
+
+      if (msg.type === 'telemetry') {
+        setHostTelemetry({
+          cpuPercent: typeof msg.cpuPercent === 'number' ? msg.cpuPercent : null,
+          memPercent: typeof msg.memPercent === 'number' ? msg.memPercent : null,
+          memUsedGb: typeof msg.memUsedGb === 'number' ? msg.memUsedGb : null,
+          memTotalGb: typeof msg.memTotalGb === 'number' ? msg.memTotalGb : null,
+          fps: typeof msg.fps === 'number' ? msg.fps : 0,
+          bitrateMbps: typeof msg.bitrateMbps === 'number' ? msg.bitrateMbps : 0,
+          encoder: typeof msg.encoder === 'string' ? msg.encoder : undefined,
+          videoCodec: typeof msg.videoCodec === 'string' ? msg.videoCodec : undefined,
+          chroma: typeof msg.chroma === 'string' ? msg.chroma : undefined,
+        })
         return
       }
 
@@ -1024,6 +1043,7 @@ export function useDisplayStream(token: string | null): DisplayStreamApi {
         if (disposed || unauthorized) return
         setInputConnected(false)
         setRttMs(null)
+        setHostTelemetry(null)
 
         if (event.code === WS_CLOSE_POLICY_VIOLATION) {
           handleUnauthorized(event.reason.trim() || authErrorMessage)
@@ -1049,6 +1069,7 @@ export function useDisplayStream(token: string | null): DisplayStreamApi {
     setError(null)
     setFps(0)
     setRttMs(null)
+    setHostTelemetry(null)
     setRenderMode('none')
 
     connectStream()
@@ -1093,6 +1114,7 @@ export function useDisplayStream(token: string | null): DisplayStreamApi {
     monitorId,
     renderMode,
     rttMs,
+    hostTelemetry,
     touchEnabled,
     error,
     reconnect,

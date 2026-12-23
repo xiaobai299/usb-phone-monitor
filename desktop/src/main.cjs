@@ -538,6 +538,18 @@ ipcMain.on('desktop:get-api-token-sync', event => {
 ipcMain.handle('desktop:open-logs', async () => {
   await shell.openPath(getLogDir())
 })
+ipcMain.handle('desktop:open-release-url', async (event, rawUrl) => {
+  if (!isAppOriginEvent(event)) {
+    throw new Error('未授权的链接请求')
+  }
+  const target = typeof rawUrl === 'string' ? rawUrl.trim() : ''
+  const allowedPrefix = 'https://github.com/xiaobai299/usb-phone-monitor/releases/'
+  if (!target.startsWith(allowedPrefix)) {
+    throw new Error('仅允许打开官方 GitHub Releases 页面')
+  }
+  await shell.openExternal(target)
+  return { opened: true }
+})
 ipcMain.handle('desktop:save-png', async (event, payload) => {
   if (!isAppOriginEvent(event)) {
     throw new Error('未授权的保存请求')

@@ -39,6 +39,7 @@ from .device_monitor import DeviceMonitor
 from .errors import ApiError, ErrorCode, error_response, fail, ok
 from .scrcpy_protocol import MSG_CONFIG, MSG_JPEG, MSG_VIDEO
 from .security import extract_ws_api_token, is_allowed_host, is_allowed_origin, verify_api_token
+from .system_info import check_github_release_update
 from .unlock import UnlockRequest
 
 logger = logging.getLogger(__name__)
@@ -85,6 +86,12 @@ class PauseStreamsBody(BaseModel):
 @router.get("/api/system/health")
 async def health(ctx: Ctx) -> dict[str, Any]:
     return ok(await ctx.health())
+
+
+@router.get("/api/system/check-update")
+async def check_update(ctx: Ctx, force: bool = False) -> dict[str, Any]:
+    """检查 GitHub Releases 最新版本（6 小时内存缓存，离线静默降级）。"""
+    return ok(await check_github_release_update(ctx.settings.app_version, force=force))
 
 
 @router.post("/api/system/shutdown")

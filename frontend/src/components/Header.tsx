@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
-import { API_ENDPOINT_LABEL, isDesktopEnvironment } from '../lib/api'
+import { api, API_ENDPOINT_LABEL, isDesktopEnvironment } from '../lib/api'
 import type { ThemePreference } from '../hooks/useTheme'
-import type { HealthInfo, MonitorStatus } from '../types/api'
+import type { HealthInfo, MonitorStatus, UpdateCheckResult } from '../types/api'
 import { SegmentedControl } from './ui/Controls'
 
 export type WorkspaceTab = 'monitor' | 'display'
@@ -79,8 +79,55 @@ export function Header({
   onRefresh,
 }: HeaderProps) {
   const [healthOpen, setHealthOpen] = useState(false)
+  const [updateInfo, setUpdateInfo] = useState<UpdateCheckResult | null>(null)
+  const [checkingUpdate, setCheckingUpdate] = useState(false)
+  const [updateHint, setUpdateHint] = useState('')
+  const checkedOnceRef = useRef(false)
   const popoverRef = useRef<HTMLDivElement>(null)
   const isDesktop = isDesktopEnvironment()
+
+  // 启动后静默检查一次更新（后端带 6 小时缓存，离线时静默降级不弹错）
+  useEffect(() => {
+    if (!backendOnline || checkedOnceRef.current) return
+    checkedOnceRef.current = true
+    void api
+      .checkUpdate(false)
+      .then(info => {
+        if (!info.error) setUpdateInfo(info)
+      })
+      .catch(() => undefined)
+  }, [backendOnline])
+
+  const handleCheckUpdate = async () => {
+    if (checkingUpdate || !backendOnline) return
+    setCheckingUpdate(true)
+    setUpdateHint('')
+    try {
+      const info = await api.checkUpdate(true)
+      setUpdateInfo(info)
+      if (info.error) {
+        setUpdateHint(info.error)
+      } else if (info.hasUpdate) {
+        setUpdateHint(`发现新版 v${info.latestVersion}`)
+      } else {
+        setUpdateHint(`已是最新 v${info.currentVersion}`)
+      }
+    } catch {
+      setUpdateHint('检查更新失败，请稍后重试')
+    } finally {
+      setCheckingUpdate(false)
+    }
+  }
+
+  const handleOpenReleasePage = () => {
+    const url =
+      updateInfo?.releaseUrl || 'https://github.com/xiaobai299/usb-phone-monitor/releases/latest'
+    if (isDesktop && window.desktopApp?.openReleaseUrl) {
+      void window.desktopApp.openReleaseUrl(url).catch(() => undefined)
+    } else {
+      window.open(url, '_blank', 'noopener,noreferrer')
+    }
+  }
 
   useEffect(() => {
     if (!healthOpen) return
@@ -174,6 +221,12 @@ export function Header({
             >
               <span className={`inline-block h-2 w-2 rounded-full ${statusDot}`} />
               <span className="tabular-nums">{statusSummary}</span>
+              {updateInfo?.hasUpdate && (
+                <span
+                  title={`发现新版本 v${updateInfo.latestVersion}`}
+                  className="inline-block h-1.5 w-1.5 rounded-full bg-[#0071e3] dark:bg-[#0a84ff]"
+                />
+              )}
             </button>
 
             {healthOpen && (
@@ -211,7 +264,34 @@ export function Header({
                       {monitorStatus === 'open' ? '已连接' : monitorStatus === 'connecting' ? '连接中' : '已断开'}
                     </dd>
                   </div>
+                  <div className="flex items-center justify-between gap-3">
+                    <dt className="shrink-0 whitespace-nowrap text-[#6e6e73] dark:text-[#a1a1a6]">软件版本</dt>
+                    <dd className="flex items-center gap-2 tabular-nums text-[#1d1d1f] dark:text-[#f5f5f7]">
+                      <span>v{health?.version || updateInfo?.currentVersion || '1.5.2'}</span>
+                      {updateInfo?.hasUpdate ? (
+                        <button
+                          type="button"
+                          onClick={handleOpenReleasePage}
+                          className="rounded-md bg-[#0071e3] px-1.5 py-0.5 text-[11px] font-medium text-white hover:bg-[#0077ed] dark:bg-[#0a84ff]"
+                        >
+                          新版 v{updateInfo.latestVersion}
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          disabled={checkingUpdate || !backendOnline}
+                          onClick={() => void handleCheckUpdate()}
+                          className="text-[11px] font-medium text-[#0071e3] hover:underline disabled:opacity-45 dark:text-[#409cff]"
+                        >
+                          {checkingUpdate ? '检查中…' : '检查更新'}
+                        </button>
+                      )}
+                    </dd>
+                  </div>
                 </dl>
+                {updateHint && (
+                  <p className="mt-2 text-[11px] text-[#6e6e73] dark:text-[#a1a1a6]">{updateHint}</p>
+                )}
 
                 <div className="mt-3 flex items-center gap-2 border-t hairline-divider pt-2.5">
                   <button

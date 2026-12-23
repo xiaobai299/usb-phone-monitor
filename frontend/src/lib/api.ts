@@ -11,6 +11,7 @@ import type {
   StartDisplayPayload,
   UnlockRequest,
   UnlockResult,
+  UpdateCheckResult,
   VddConfigResult,
   VirtualDisplayToggleResult,
 } from '../types/api'
@@ -107,6 +108,9 @@ function devicePath(serial: string, suffix: string): string {
 
 export const api = {
   health: () => request<HealthInfo>('/api/system/health'),
+
+  checkUpdate: (force = false) =>
+    request<UpdateCheckResult>(force ? '/api/system/check-update?force=1' : '/api/system/check-update'),
 
   devices: async (scan = false): Promise<DeviceInfo[]> => {
     const path = scan ? '/api/devices?scan=1' : '/api/devices'

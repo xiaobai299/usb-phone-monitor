@@ -52,11 +52,24 @@ export interface DeviceInfo {
 }
 
 export interface HealthInfo {
+  version?: string
   adbAvailable: boolean
   adbVersion: string
   scrcpyServerReady: boolean
   scrcpyVersion: string
   deviceCount: number
+}
+
+export interface UpdateCheckResult {
+  currentVersion: string
+  latestVersion: string
+  tagName: string
+  hasUpdate: boolean
+  releaseUrl: string
+  releaseName: string
+  publishedAt: string
+  checkedAt: number
+  error: string
 }
 
 export type PowerAction = 'wake' | 'sleep' | 'toggle'
